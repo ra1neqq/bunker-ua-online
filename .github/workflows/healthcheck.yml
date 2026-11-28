@@ -1,0 +1,103 @@
+name: Перевірка сервера Бункер
+
+on:
+  schedule:
+    # Щодня о 10:00 UTC (12:00 за київським зимовим часом)
+    - cron: '0 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  healthcheck:
+    name: Перевірка HTTP та WebSocket
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Клонування репозиторію
+        uses: actions/checkout@v4
+
+      - name: Налаштування Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Встановлення залежностей
+        run: npm ci
+
+      - name: Запуск комплексної перевірки сервера (HTTP + UI + WebSocket)
+        id: probe
+        env:
+          BUNKER_URL: https://bunker-ua-game.onrender.com
+        run: node scripts/healthcheck.mjs
+
+      - name: Сповіщення в Issues при збої сервера
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = '🚨 Сервер Бункер недоступний (Автомоніторинг)';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const body = [
+              'Автоматична хмарна перевірка виявила проблему з публічним сервером **https://bunker-ua-game.onrender.com**.',
+              '',
+              `- **Час (UTC):** ${new Date().toISOString()}`,
+              `- **Деталі та логи запуску:** ${runUrl}`,
+              '- **Панель Render:** https://dashboard.render.com/web/srv-dc5m59d6e07s73b9n41g'
+            ].join('\n');
+
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 50
+            });
+            const existing = openIssues.find((i) => i.title === title);
+
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body
+              });
+            }
+
+      - name: Автоматичне закриття Issue після відновлення сервера
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = '🚨 Сервер Бункер недоступний (Автомоніторинг)';
+            const { data: openIssues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              per_page: 50
+            });
+            const existing = openIssues.find((i) => i.title === title);
+            if (existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                body: `✅ Перевірка о \`${new Date().toISOString()}\` пройшла успішно — сервер знову в строю!`
+              });
+              await github.rest.issues.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: existing.number,
+                state: 'closed'
+              });
+            }
