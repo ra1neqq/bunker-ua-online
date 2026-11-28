@@ -194,6 +194,13 @@ export default function App() {
     socket.emit('room:kick', { code: room.code, playerId, targetPlayerId });
   };
 
+  const handleAddBots = (count = 1) => {
+    if (!room) return;
+    socket.emit('bot:add', { code: room.code, playerId, count }, (res) => {
+      if (res?.error) setError(res.error);
+    });
+  };
+
   const handleStartGame = () => {
     if (!room) return;
     setLoading(true);
@@ -338,6 +345,7 @@ export default function App() {
           onStartGame={handleStartGame}
           onLeaveRoom={handleLeaveRoom}
           onKickPlayer={handleKickPlayer}
+          onAddBots={handleAddBots}
         />
       )}
 

@@ -31,6 +31,18 @@ export const TRAIT_LABELS = {
 
 const ROOM_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BOT_NAMES = [
+  '🤖 Бот Сталкер',
+  '🤖 Бот Доктор',
+  '🤖 Бот Механік',
+  '🤖 Бот Сирена',
+  '🤖 Бот Ворон',
+  '🤖 Бот Кобра',
+  '🤖 Бот Лисиця',
+  '🤖 Бот Титан',
+  '🤖 Бот Іскра',
+  '🤖 Бот Сокіл'
+];
 
 function shuffle(array) {
   const copy = [...array];
@@ -89,7 +101,7 @@ export class GameManager {
 
   touchRoom(room) {
     room.lastActivityAt = Date.now();
-    const anyConnected = room.players.some((p) => p.connected);
+    const anyConnected = room.players.some((p) => !p.isBot && p.connected);
     room.emptySince = anyConnected ? null : (room.emptySince || Date.now());
   }
 
@@ -328,12 +340,13 @@ export class GameManager {
     if (room.phase === 'lobby') {
       room.players = room.players.filter((p) => p.id !== playerId);
       this.addLog(room, `${player.nickname} покинув лобі.`, 'system');
-      if (room.players.length === 0) {
+      const humanRemaining = room.players.filter((p) => !p.isBot);
+      if (humanRemaining.length === 0) {
         this.rooms.delete(room.code);
         return null;
       }
       if (room.hostId === playerId) {
-        const nextHost = room.players.find((p) => p.connected) || room.players[0];
+        const nextHost = humanRemaining.find((p) => p.connected) || humanRemaining[0];
         room.hostId = nextHost.id;
         this.addLog(room, `Новий хост кімнати: ${nextHost.nickname}.`, 'system');
       }
@@ -345,12 +358,13 @@ export class GameManager {
     // During active/ended game: if player explicitly clicks leave, remove them or mark exiled
     if (room.phase === 'ended') {
       room.players = room.players.filter((p) => p.id !== playerId);
-      if (room.players.length === 0) {
+      const humanRemaining = room.players.filter((p) => !p.isBot);
+      if (humanRemaining.length === 0) {
         this.rooms.delete(room.code);
         return null;
       }
       if (room.hostId === playerId) {
-        const nextHost = room.players.find((p) => p.connected) || room.players[0];
+        const nextHost = humanRemaining.find((p) => p.connected) || humanRemaining[0];
         room.hostId = nextHost.id;
       }
       this.touchRoom(room);
@@ -364,24 +378,20 @@ export class GameManager {
       player.exiledRound = room.round;
       this.addLog(room, `${player.nickname} добровільно покинув бункер.`, 'warning');
     }
-    // Remove player record only if they want to join another room cleanly:
-    // Actually removing their id or mutating id to ghost keeps their card on table while freeing playerId!
     player.id = `left_${uid('ghost')}`;
 
+    const realRemaining = room.players.filter((p) => !p.isBot && !p.id.startsWith('left_'));
+    if (realRemaining.length === 0) {
+      this.rooms.delete(room.code);
+      return null;
+    }
+
     if (room.hostId === playerId) {
-      const nextHost =
-        room.players.find((p) => p.connected && !p.id.startsWith('left_')) ||
-        room.players.find((p) => !p.id.startsWith('left_'));
+      const nextHost = realRemaining.find((p) => p.connected) || realRemaining[0];
       if (nextHost) {
         room.hostId = nextHost.id;
         this.addLog(room, `Повноваження хоста передано гравцю ${nextHost.nickname}.`, 'system');
       }
-    }
-
-    const realRemaining = room.players.filter((p) => !p.id.startsWith('left_'));
-    if (realRemaining.length === 0) {
-      this.rooms.delete(room.code);
-      return null;
     }
 
     this.checkWinCondition(room);
@@ -439,6 +449,42 @@ export class GameManager {
     this.addLog(room, `${target.nickname} був виключений із лобі хостом.`, 'warning');
     this.touchRoom(room);
     return { room, kickedSocketId: target.socketId };
+  }
+
+  addBots({ code, hostId, count = 1 }) {
+    const room = this.rooms.get(code);
+    if (!room) return { error: 'Кімнату не знайдено.' };
+    if (room.hostId !== hostId) return { error: 'Лише хост може додавати тестових ботів.' };
+    if (room.phase !== 'lobby') return { error: 'Ботів можна додавати лише в лобі.' };
+    if (room.players.length >= 16) return { error: 'Кімната заповнена (максимум 16 гравців).' };
+
+    const toAdd = Math.min(Math.max(1, Number(count) || 1), 16 - room.players.length);
+    for (let i = 0; i < toAdd; i += 1) {
+      const usedNames = new Set(room.players.map((p) => p.nickname));
+      const baseName = BOT_NAMES.find((n) => !usedNames.has(n)) || `🤖 Бот #${room.players.length + 1}`;
+      const uniqueNick = this.ensureUniqueNickname(room, baseName, '');
+      room.players.push({
+        id: uid('bot'),
+        nickname: uniqueNick,
+        socketId: null,
+        connected: true,
+        isBot: true,
+        joinedAt: Date.now(),
+        alive: true,
+        exiledRound: null,
+        voteShield: false,
+        doubleVote: false,
+        silencedForVote: false,
+        bioAge: 28,
+        cards: null,
+        specialCards: []
+      });
+      this.addLog(room, `${uniqueNick} підключено для тестової гри.`, 'system');
+    }
+
+    this.recalcAutoSlots(room);
+    this.touchRoom(room);
+    return { room };
   }
 
   initRoundTimer(room) {
@@ -1251,6 +1297,7 @@ export class GameManager {
         nickname: p.nickname,
         isHost: p.id === room.hostId,
         isMe,
+        isBot: Boolean(p.isBot),
         connected: p.connected,
         alive: p.alive,
         exiledRound: p.exiledRound,

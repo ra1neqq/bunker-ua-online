@@ -11,7 +11,8 @@ import {
   UserMinus,
   Minus,
   Plus,
-  Link2
+  Link2,
+  Bot
 } from 'lucide-react';
 
 export default function WaitingLobby({
@@ -20,6 +21,7 @@ export default function WaitingLobby({
   onStartGame,
   onLeaveRoom,
   onKickPlayer,
+  onAddBots,
   loading
 }) {
   const [copiedLink, setCopiedLink] = useState(false);
@@ -220,7 +222,7 @@ export default function WaitingLobby({
 
       {/* Players List */}
       <div className="terminal-panel rounded-2xl p-4 sm:p-5 flex-1">
-        <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center justify-between mb-3 gap-2">
           <div className="flex items-center gap-2 text-xs font-mono-tech uppercase tracking-wider text-lime-400">
             <Users className="w-4 h-4" />
             Кандидати біля гермодверей ({playerCount})
@@ -229,6 +231,30 @@ export default function WaitingLobby({
             {canStart ? 'Готово до запуску!' : `Ще мін. ${4 - playerCount}`}
           </span>
         </div>
+
+        {/* Solo Test / Bot Filler Controls for Host */}
+        {room.isHost && playerCount < 16 && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800/90">
+            {playerCount < 4 && (
+              <button
+                type="button"
+                onClick={() => onAddBots(4 - playerCount)}
+                className="flex-1 py-2 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-mono-tech text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+              >
+                <Bot className="w-4 h-4" />
+                Заповнити ботами до 4 (тест гри)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onAddBots(1)}
+              className="py-2 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-mono-tech text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+            >
+              <Bot className="w-3.5 h-3.5 text-lime-400" />
+              + 1 бот
+            </button>
+          </div>
+        )}
 
         <div className="space-y-2">
           {room.players.map((p, idx) => (

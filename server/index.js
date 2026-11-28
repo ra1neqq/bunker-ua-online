@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Server } from 'socket.io';
-import { GameManager } from './gameEngine.js';
+import { GameManager, TRAIT_KEYS } from './gameEngine.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -66,11 +66,109 @@ app.get('/api/room/:code', (req, res) => {
 function broadcastRoomState(room) {
   if (!room) return;
   for (const player of room.players) {
-    if (player.connected && player.socketId) {
+    if (!player.isBot && player.connected && player.socketId) {
       const state = game.serializeForPlayer(room, player.id);
       io.to(player.socketId).emit('room:state', state);
     }
   }
+}
+
+function scheduleBotRoundReveals(room) {
+  if (!room || room.phase !== 'discussion') return;
+  const code = room.code;
+  const targetRound = room.round;
+  const bots = room.players.filter((p) => p.isBot && p.alive);
+
+  bots.forEach((bot, idx) => {
+    setTimeout(() => {
+      const liveRoom = game.rooms.get(code);
+      if (!liveRoom || liveRoom.phase !== 'discussion' || liveRoom.round !== targetRound) return;
+      const liveBot = liveRoom.players.find((p) => p.id === bot.id);
+      if (!liveBot || !liveBot.alive || !liveBot.cards) return;
+
+      const closedKeys = TRAIT_KEYS.filter((k) => !liveBot.cards[k].revealed);
+      if (closedKeys.length === 0) return;
+
+      const pickKey =
+        targetRound === 1 && closedKeys.includes('profession')
+          ? 'profession'
+          : closedKeys[Math.floor(Math.random() * closedKeys.length)];
+
+      const res = game.revealCard({ code, playerId: liveBot.id, traitKey: pickKey });
+      if (!res.error) {
+        if (targetRound >= 2 && Math.random() < 0.35) {
+          const hiddenSc = (liveBot.specialCards || []).find((c) => !c.revealed && !c.used);
+          if (hiddenSc) {
+            game.showSpecialCard({ code, playerId: liveBot.id, cardId: hiddenSc.id });
+          }
+        }
+        broadcastRoomState(liveRoom);
+      }
+    }, 1400 + idx * 850).unref?.();
+  });
+}
+
+function afterVoteResolutionCheck(room, prevStage) {
+  if (!room) return;
+  broadcastRoomState(room);
+  if (room.voting?.stage === 2 && prevStage === 1) {
+    io.to(room.code).emit('game:banner', {
+      type: 'tie',
+      title: 'НІЧИЯ! ДРУГИЙ ТУР ГОЛОСУВАННЯ',
+      subtitle: room.lastVoteResult?.message || 'Переголосування лише між лідерами!'
+    });
+    scheduleBotVotes(room);
+  } else if (!room.voting && room.lastVoteResult) {
+    io.to(room.code).emit('game:banner', {
+      type: 'exile',
+      title: room.phase === 'ended' ? 'БУНКЕР ЗАГЕРМЕТИЗОВАНО!' : 'ПІДСУМКИ ГОЛОСУВАННЯ',
+      subtitle: room.lastVoteResult.message
+    });
+    if (room.phase === 'discussion') {
+      scheduleBotRoundReveals(room);
+    }
+  }
+}
+
+function scheduleBotVotes(room) {
+  if (!room || room.phase !== 'voting' || !room.voting) return;
+  const code = room.code;
+  const targetRound = room.round;
+  const targetStage = room.voting.stage;
+  const botVoters = room.players.filter(
+    (p) => p.isBot && p.alive && room.voting.eligibleVoters.includes(p.id)
+  );
+
+  botVoters.forEach((bot, idx) => {
+    setTimeout(() => {
+      const liveRoom = game.rooms.get(code);
+      if (
+        !liveRoom ||
+        liveRoom.phase !== 'voting' ||
+        !liveRoom.voting ||
+        liveRoom.round !== targetRound ||
+        liveRoom.voting.stage !== targetStage
+      ) {
+        return;
+      }
+      if (liveRoom.voting.votes[bot.id]) return;
+
+      const cands = liveRoom.voting.candidates;
+      if (!cands || cands.length === 0) return;
+
+      const nonSelf = cands.filter((id) => id !== bot.id);
+      const pool = nonSelf.length > 0 ? nonSelf : cands;
+      const botTargets = pool.filter((id) => liveRoom.players.find((p) => p.id === id)?.isBot);
+      const chosenPool = botTargets.length > 0 && Math.random() < 0.8 ? botTargets : pool;
+      const targetPlayerId = chosenPool[Math.floor(Math.random() * chosenPool.length)];
+
+      const prevStage = liveRoom.voting.stage;
+      const res = game.castVote({ code, playerId: bot.id, targetPlayerId });
+      if (!res.error) {
+        afterVoteResolutionCheck(res.room, prevStage);
+      }
+    }, 1100 + idx * 650).unref?.();
+  });
 }
 
 io.on('connection', (socket) => {
@@ -168,6 +266,15 @@ io.on('connection', (socket) => {
     return ack?.({ ok: true });
   });
 
+  socket.on('bot:add', ({ code, playerId, count }, ack) => {
+    const pid = String(playerId || authPlayerId || '').trim();
+    const res = game.addBots({ code, hostId: pid, count });
+    if (res.error) return ack?.({ error: res.error });
+
+    broadcastRoomState(res.room);
+    return ack?.({ ok: true });
+  });
+
   socket.on('game:start', ({ code, playerId }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
     const res = game.startGame({ code, playerId: pid });
@@ -179,6 +286,7 @@ io.on('connection', (socket) => {
       title: `КАТАСТРОФА: ${res.room.catastrophe.title}`,
       subtitle: `Місць у бункері: ${res.room.settings.bunkerSlots} з ${res.room.players.length}`
     });
+    scheduleBotRoundReveals(res.room);
     return ack?.({ ok: true });
   });
 
@@ -240,6 +348,7 @@ io.on('connection', (socket) => {
     if (res.error) return ack?.({ error: res.error });
 
     broadcastRoomState(res.room);
+    scheduleBotVotes(res.room);
     return ack?.({ ok: true });
   });
 
@@ -249,29 +358,17 @@ io.on('connection', (socket) => {
     const res = game.castVote({ code, playerId: pid, targetPlayerId });
     if (res.error) return ack?.({ error: res.error });
 
-    broadcastRoomState(res.room);
-    if (res.room.voting?.stage === 2 && prevStage === 1) {
-      io.to(res.room.code).emit('game:banner', {
-        type: 'tie',
-        title: 'НІЧИЯ! ДРУГИЙ ТУР ГОЛОСУВАННЯ',
-        subtitle: res.room.lastVoteResult?.message || 'Переголосування лише між лідерами!'
-      });
-    } else if (!res.room.voting && res.room.lastVoteResult) {
-      io.to(res.room.code).emit('game:banner', {
-        type: 'exile',
-        title: res.room.phase === 'ended' ? 'БУНКЕР ЗАГЕРМЕТИЗОВАНО!' : 'ПІДСУМКИ ГОЛОСУВАННЯ',
-        subtitle: res.room.lastVoteResult.message
-      });
-    }
+    afterVoteResolutionCheck(res.room, prevStage);
     return ack?.({ ok: true });
   });
 
   socket.on('vote:finish', ({ code, playerId }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
+    const prevStage = game.rooms.get(code)?.voting?.stage;
     const res = game.forceFinishVoting({ code, playerId: pid });
     if (res.error) return ack?.({ error: res.error });
 
-    broadcastRoomState(res.room);
+    afterVoteResolutionCheck(res.room, prevStage);
     return ack?.({ ok: true });
   });
 
