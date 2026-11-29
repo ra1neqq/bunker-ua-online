@@ -27,8 +27,15 @@ const io = new Server(server, {
 });
 
 const game = new GameManager({
-  onAutoChange: (room) => {
+  onAutoChange: (room, meta) => {
     broadcastRoomState(room);
+    if (meta?.survivalReady && room.survivalOutcome) {
+      io.to(room.code).emit('game:banner', {
+        type: room.survivalOutcome.survived ? 'special' : 'exile',
+        title: 'СИМУЛЯЦІЮ ЗАВЕРШЕНО!',
+        subtitle: `${room.survivalOutcome.verdictTitle} (${room.survivalOutcome.chancePercent}%)`
+      });
+    }
     maybeRunCurrentBotTurn(room);
   }
 });
@@ -325,6 +332,15 @@ io.on('connection', (socket) => {
   socket.on('game:restart', ({ code, playerId }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
     const res = game.restartToLobby({ code, playerId: pid });
+    if (res.error) return ack?.({ error: res.error });
+
+    broadcastRoomState(res.room);
+    return ack?.({ ok: true });
+  });
+
+  socket.on('survival:regenerate', ({ code, playerId }, ack) => {
+    const pid = String(playerId || authPlayerId || '').trim();
+    const res = game.regenerateSurvival({ code, playerId: pid });
     if (res.error) return ack?.({ error: res.error });
 
     broadcastRoomState(res.room);

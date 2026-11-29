@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { generateDynamicSurvivalOutcome } from './survivalGenerator.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -221,6 +222,8 @@ export class GameManager {
       turn: null,
       voting: null,
       lastVoteResult: null,
+      survivalStatus: 'idle',
+      survivalStep: '',
       survivalOutcome: null,
       players: [
         {
@@ -807,7 +810,10 @@ export class GameManager {
     room.round = 1;
     room.voting = null;
     room.lastVoteResult = null;
+    room.survivalStatus = 'idle';
+    room.survivalStep = '';
     room.survivalOutcome = null;
+    room._survivalGenId = null;
     room.logs = [];
 
     this.addLog(
@@ -834,7 +840,10 @@ export class GameManager {
     room.turn = null;
     room.voting = null;
     room.lastVoteResult = null;
+    room.survivalStatus = 'idle';
+    room.survivalStep = '';
     room.survivalOutcome = null;
+    room._survivalGenId = null;
     room.catastrophe = null;
     room.bunker = null;
     room.decks = null;
@@ -1451,257 +1460,52 @@ export class GameManager {
     }
   }
 
-  evaluateBunkerSurvival(room) {
-    const survivors = room.players.filter((p) => p.alive && p.cards);
-    const cat = room.catastrophe || { title: 'Катастрофа', destruction: '90%', duration: '2 роки' };
-    const bnk = room.bunker || { area: '100 м²', title: 'Бункер', resources: [], features: [] };
+  triggerSurvivalGeneration(room) {
+    const genId = uid('sgen');
+    room._survivalGenId = genId;
+    room.survivalStatus = 'generating';
+    room.survivalStep = 'Збір усіх 9 характеристик кожного вижившого та умов бункера...';
+    room.survivalOutcome = null;
 
-    const teamDump = survivors
-      .map((p) =>
-        [
-          p.cards.profession?.value,
-          p.cards.biology?.value,
-          p.cards.health?.value,
-          p.cards.physique?.value,
-          p.cards.hobby?.value,
-          p.cards.skill?.value,
-          p.cards.phobia?.value,
-          p.cards.baggage?.value,
-          p.cards.trait?.value
-        ]
-          .filter(Boolean)
-          .join(' | ')
-      )
-      .join(' || ')
-      .toLowerCase();
-
-    const bunkerDump = [...(bnk.resources || []), ...(bnk.features || []), bnk.title]
-      .join(' | ')
-      .toLowerCase();
-
-    let score = 46;
-    const factors = [];
-
-    // 1. Medicine & Health Analysis
-    const hasMedic =
-      /(хірург|фельдшер|фармацевт|ветеринар|акушер|епідеміолог|стоматолог|реабілітолог|тактичної медицини|набір хірурга|аптечка нато|антибіотик)/i.test(
-        teamDump
-      ) || /(медкабінет|аптечка екстреної)/i.test(bunkerDump);
-
-    const criticalPatients = survivors.filter((p) =>
-      /(онкологія легенів|інсулінозалежний|променева хвороба|епілепсія|гемофілія|порок мітрального|кардіостимулятор|туберкульоз|астма)/i.test(
-        p.cards.health?.value || ''
-      )
-    );
-    const healthyCount = survivors.filter((p) =>
-      /(ідеально здоровий|повністю здоровий|практично здоровий)/i.test(p.cards.health?.value || '')
-    ).length;
-
-    score += Math.min(12, healthyCount * 4);
-
-    if (hasMedic) {
-      score += 15;
-      factors.push({
-        type: 'good',
-        title: 'Медичний щит групи',
-        detail:
-          criticalPatients.length > 0
-            ? `Завдяки медичним навичкам та лікам вдалося стабілізувати ${criticalPatients.map((p) => p.nickname).join(', ')} і уникнути смертельних ускладнень.`
-            : 'Команда мала професійний медичний нагляд і медикаменти на випадок травм та інфекцій.'
+    generateDynamicSurvivalOutcome(room, (stepMsg) => {
+      const liveRoom = this.rooms.get(room.code);
+      if (!liveRoom || liveRoom._survivalGenId !== genId || liveRoom.phase !== 'ended') return;
+      liveRoom.survivalStep = stepMsg;
+      if (this.onAutoChange) {
+        this.onAutoChange(liveRoom);
+      }
+    })
+      .then((outcome) => {
+        const liveRoom = this.rooms.get(room.code);
+        if (!liveRoom || liveRoom._survivalGenId !== genId || liveRoom.phase !== 'ended') return;
+        liveRoom.survivalStatus = 'ready';
+        liveRoom.survivalStep = '';
+        liveRoom.survivalOutcome = outcome;
+        this.addLog(
+          liveRoom,
+          `ВЕРДИКТ ШІ БУНКЕРА: ${outcome.verdictTitle} (Індекс виживання: ${outcome.chancePercent}%).`,
+          'alert'
+        );
+        this.touchRoom(liveRoom);
+        if (this.onAutoChange) {
+          this.onAutoChange(liveRoom, { survivalReady: true });
+        }
+      })
+      .catch((err) => {
+        console.error('[Survival Generation Error]', err);
       });
-    } else if (criticalPatients.length > 0) {
-      score -= 18;
-      factors.push({
-        type: 'bad',
-        title: 'Критичний медичний дефіцит',
-        detail: `Без лікаря чи спецаптечки важкі недуги (${criticalPatients.map((p) => p.nickname).join(', ')}) призвели до кризи посеред ізоляції.`
-      });
-    } else {
-      score -= 4;
-      factors.push({
-        type: 'warn',
-        title: 'Відсутність кваліфікованого медика',
-        detail: 'Будь-яка побутова травма чи інфекція в бункері лікувалася навмання підручними засобами.'
-      });
-    }
+  }
 
-    // 2. Engineering & Bunker Maintenance
-    const hasEngineer =
-      /(інженер|електрик|слюсар|автомеханік|токар|коваль|шахтар|кібербезпек|радіотехнік|радіоаматор|ремонт дрібної|3d-друк|мультитул|зварювальний|різак)/i.test(
-        teamDump
-      );
-    const bunkerHasDefects =
-      /(протікає|заклинило|сфальшовано|тріщин|забиті|пошкоджено вологою|цвіллю|нерівномірно|потребує то)/i.test(
-        bunkerDump
-      );
+  regenerateSurvival({ code, playerId }) {
+    const room = this.rooms.get(code);
+    if (!room) return { error: 'Кімнату не знайдено.' };
+    if (room.hostId !== playerId) return { error: 'Лише хост може перезапустити симуляцію.' };
+    if (room.phase !== 'ended') return { error: 'Гра ще не завершена.' };
+    if (room.survivalStatus === 'generating') return { error: 'Генерація вже триває...' };
 
-    if (hasEngineer) {
-      score += 16;
-      factors.push({
-        type: 'good',
-        title: 'Інженерна надійність систем',
-        detail: bunkerHasDefects
-          ? 'Технічні фахівці полагодили поломки бункера та втримали вентиляцію, воду й енергоблок у робочому стані.'
-          : 'Енергетика, фільтрація повітря та водопостачання працювали без жодного критичного збою.'
-      });
-    } else if (bunkerHasDefects) {
-      score -= 17;
-      factors.push({
-        type: 'bad',
-        title: 'Техногенна аварія в укритті',
-        detail: 'Ніхто в команді не мав інженерних навичок, щоб усунути дефекти обладнання та підтримувати фільтри й генератори.'
-      });
-    } else {
-      score -= 7;
-      factors.push({
-        type: 'warn',
-        title: 'Брак інженерів-ремонтників',
-        detail: 'Зношення генераторів і вентиляції наприкінці терміну ледь не призвело до зупинки систем.'
-      });
-    }
-
-    // 3. Food, Water & Autonomy
-    const hasAgroFood =
-      /(агроном|ботанік|пасічник|шеф-кухар|єгер|пивовар|мікробіолог|хімік|геолог|гідропоніка|травництво|сироваріння|грибів|консервування|насінням|кроликів|тушкованки|сухпайків|фільтр для води|кулінарний геній|економний завгосп)/i.test(
-        teamDump
-      ) || /(оранжерея|грибна ферма|тиляпіями|курями)/i.test(bunkerDump);
-
-    const longStay = /(2\.5|3|3\.5|4|5)\s*рок/i.test(cat.duration || '');
-
-    if (hasAgroFood) {
-      score += 14;
-      factors.push({
-        type: 'good',
-        title: 'Продовольча автономія',
-        detail: `Команда грамотно розподілила пайки й налагодила власне виробництво їжі на всі ${cat.duration} ізоляції.`
-      });
-    } else if (longStay) {
-      score -= 14;
-      factors.push({
-        type: 'bad',
-        title: 'Голодна зима в бункері',
-        detail: `На довгий термін (${cat.duration}) стартових запасів не вистачило без агрономів та додаткових джерел їжі.`
-      });
-    } else {
-      score -= 4;
-      factors.push({
-        type: 'warn',
-        title: 'Суворі норми пайка',
-        detail: 'Запасів їжі вистачило впритул — останні місяці група жила на мінімальному раціоні.'
-      });
-    }
-
-    // 4. Psychological Climate & Leadership
-    const hasMorale =
-      /(психотерапевт|священник|адвокат|учитель|стендап|офіцер дснс|лідер|душа компанії|холоднокровний|гітарі|настільних ігор|танці|йога)/i.test(
-        teamDump
-      );
-    const heavyPanic =
-      /(клаустрофобія|аутофобія|пірофобія|радіофобія|біполярний|птср|панічний)/i.test(teamDump);
-
-    if (hasMorale) {
-      score += 9;
-      factors.push({
-        type: 'good',
-        title: 'Згуртованість та дисципліна',
-        detail: 'Завдяки сильній психологічній підтримці й гумору вдалося уникнути бунтів у замкнених стінах.'
-      });
-    } else if (heavyPanic) {
-      score -= 10;
-      factors.push({
-        type: 'bad',
-        title: 'Психологічний зрив у замкненому просторі',
-        detail: 'Гострі фобії та конфлікти без психолога чи лідера розкололи групу зсередини.'
-      });
-    }
-
-    // 5. Surface Exit & Security
-    const hasSecurity =
-      /(спецпризначенець|офіцер дснс|єгер|інструктор з рукопашного|пілот|рушниця|арбалет|пневматична|дрон|рації|дозиметр|костюмів біо|вівчарка)/i.test(
-        teamDump
-      ) || /(збройова шафа|квадроцикл|костюмів хімічного)/i.test(bunkerDump);
-
-    if (hasSecurity) {
-      score += 9;
-      factors.push({
-        type: 'good',
-        title: 'Готовність до повернення на поверхню',
-        detail: 'Спорядження, розвідка та бойова підготовка захистили загін після відкриття гермодверей.'
-      });
-    } else {
-      score -= 6;
-      factors.push({
-        type: 'warn',
-        title: 'Беззахисність на поверхні',
-        detail: 'Вихід у зруйнований світ без розвідки й озброєння став надзвичайно ризикованим випробуванням.'
-      });
-    }
-
-    // 6. Demographics / Continuation
-    const fertileMen = survivors.filter((p) => {
-      const b = (p.cards.biology?.value || '').toLowerCase();
-      return b.includes('чоловік') && b.includes('фертильн') && !b.includes('безплідн');
-    }).length;
-    const fertileWomen = survivors.filter((p) => {
-      const b = (p.cards.biology?.value || '').toLowerCase();
-      return (
-        b.includes('жінка') &&
-        (b.includes('фертильн') || b.includes('вагітна')) &&
-        !b.includes('безплідн') &&
-        !b.includes('нефертильн')
-      );
-    }).length;
-    const anyPregnant = survivors.some((p) =>
-      (p.cards.biology?.value || '').toLowerCase().includes('вагітна')
-    );
-
-    if ((fertileMen >= 1 && fertileWomen >= 1) || anyPregnant) {
-      score += 10;
-      factors.push({
-        type: 'good',
-        title: 'Демографічна перспектива',
-        detail: 'Група має біологічний потенціал для народження нового покоління та продовження роду.'
-      });
-    } else {
-      const isFertilityCatastrophe = (cat.title || '').toLowerCase().includes('фертильності');
-      score -= isFertilityCatastrophe ? 22 : 6;
-      factors.push({
-        type: isFertilityCatastrophe ? 'bad' : 'warn',
-        title: 'Відсутність власного продовження роду',
-        detail: 'У цьому складі неможливо народити дітей — для виживання громади доведеться шукати інші вцілілі бункери.'
-      });
-    }
-
-    const chancePercent = Math.max(7, Math.min(97, Math.round(score)));
-    const survived = chancePercent >= 54;
-    const namesList = survivors.map((p) => p.nickname).join(', ');
-
-    let verdictTitle = '';
-    let bunkerPhaseStory = '';
-    let surfacePhaseStory = '';
-
-    if (survived && chancePercent >= 78) {
-      verdictTitle = 'БУНКЕР ВИЖИВ ТРІУМФАЛЬНО! ЦИВІЛІЗАЦІЮ ВІДРОДЖЕНО';
-      bunkerPhaseStory = `Протягом усіх ${cat.duration} ізоляції команда (${namesList}) діяла як єдиний злагоджений механізм. Системи укриття працювали стабільно, запаси було збережено й примножено, а всі кризові моменти вирішувалися професійно.`;
-      surfacePhaseStory = `Коли важкі гермодвері нарешті відчинилися після катастрофи «${cat.title}», загін вийшов на поверхню здоровим, оснащеним і заснував перше автономне поселення нового світу.`;
-    } else if (survived) {
-      verdictTitle = 'БУНКЕР ВИСТОЯВ! КОМАНДА ВИЖИЛА ЦІНОЮ НАДЗУСИЛЬ';
-      bunkerPhaseStory = `Ізоляція тривалістю ${cat.duration} стала суворим випробуванням для групи (${namesList}): доводилося жорстко економити ресурси, латати обладнання на ходу й тамувати суперечки у вузьких коридорах.`;
-      surfacePhaseStory = `Попри втрати здоров'я та виснаження, команда дожила до спаду загрози «${cat.title}», відчинила шлюз і змогла закріпитися на поверхні.`;
-    } else {
-      verdictTitle = 'БУНКЕР НЕ ВИЖИВ... ЕКСПЕДИЦІЯ ЗАЗНАЛА КРАХУ';
-      bunkerPhaseStory = `Помилки під час відбору кандидатів дали про себе знати вже на середині терміну (${cat.duration}). Групі (${namesList}) критично забракло ключових спеціалістів для подолання поломок, хвороб і нестачі ресурсів у замкненому просторі.`;
-      surfacePhaseStory = `Коли термін ізоляції після катастрофи «${cat.title}» добіг кінця, гермодвері бункера так і залишилися зачиненими зсередини — цей склад виявився нежиттєздатним.`;
-    }
-
-    return {
-      survived,
-      chancePercent,
-      verdictTitle,
-      bunkerPhaseStory,
-      surfacePhaseStory,
-      factors
-    };
+    this.triggerSurvivalGeneration(room);
+    this.touchRoom(room);
+    return { room };
   }
 
   checkWinCondition(room) {
@@ -1732,14 +1536,14 @@ export class GameManager {
         }
       }
 
-      room.survivalOutcome = this.evaluateBunkerSurvival(room);
-
       const survivorNames = alivePlayers.map((p) => p.nickname).join(', ');
       this.addLog(
         room,
-        `ГЕРМОДВЕРІ ЗАЧИНЕНО! До бункера увійшли: ${survivorNames}. Підсумок симуляції: ${room.survivalOutcome.verdictTitle} (${room.survivalOutcome.chancePercent}%).`,
+        `ГЕРМОДВЕРІ ЗАЧИНЕНО! До бункера увійшли: ${survivorNames}. Запущено моделювання подальшої долі бункера...`,
         'alert'
       );
+
+      this.triggerSurvivalGeneration(room);
       return true;
     }
     return false;
@@ -1858,6 +1662,8 @@ export class GameManager {
       players: serializedPlayers,
       voting: votingView,
       lastVoteResult: room.lastVoteResult,
+      survivalStatus: room.survivalStatus || 'idle',
+      survivalStep: room.survivalStep || '',
       survivalOutcome: room.survivalOutcome,
       logs: room.logs
     };

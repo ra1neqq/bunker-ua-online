@@ -237,6 +237,13 @@ export default function App() {
     });
   };
 
+  const handleRegenerateSurvival = () => {
+    if (!room) return;
+    socket.emit('survival:regenerate', { code: room.code, playerId }, (res) => {
+      if (res?.error) setError(res.error);
+    });
+  };
+
   const handleTimerControl = (action) => {
     if (!room) return;
     socket.emit('timer:control', { code: room.code, playerId, action });
@@ -376,6 +383,7 @@ export default function App() {
           room={room}
           loading={loading}
           onRestartRoom={handleRestartRoom}
+          onRegenerateSurvival={handleRegenerateSurvival}
           onLeaveRoom={handleLeaveRoom}
         />
       )}
