@@ -173,7 +173,7 @@ export default function HomeScreen({
             <div className="text-[11px] text-zinc-400 mt-0.5">гравців у партії</div>
           </div>
           <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-2.5">
-            <div className="font-mono-tech text-lime-400 font-bold text-sm">450+</div>
+            <div className="font-mono-tech text-lime-400 font-bold text-sm">2990+</div>
             <div className="text-[11px] text-zinc-400 mt-0.5">унікальних карток</div>
           </div>
           <div className="rounded-xl bg-zinc-900/60 border border-zinc-800/80 p-2.5">

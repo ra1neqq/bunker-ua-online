@@ -1,11 +1,13 @@
 export const TRAIT_META = [
-  { key: 'profession', label: 'Професія', code: 'PRF' },
-  { key: 'biology', label: 'Біологія', code: 'BIO' },
-  { key: 'health', label: "Здоров'я", code: 'MED' },
-  { key: 'hobby', label: 'Хобі', code: 'HBY' },
-  { key: 'phobia', label: 'Фобія', code: 'PHB' },
-  { key: 'baggage', label: 'Багаж', code: 'BAG' },
-  { key: 'trait', label: 'Риса / Факт', code: 'FCT' }
+  { key: 'profession', label: 'Професія', code: 'ПРФ' },
+  { key: 'biology', label: 'Біологія', code: 'БІО' },
+  { key: 'health', label: "Здоров'я", code: 'МЕД' },
+  { key: 'physique', label: 'Статура', code: 'ФІЗ' },
+  { key: 'hobby', label: 'Хобі', code: 'ХОБ' },
+  { key: 'skill', label: 'Навичка', code: 'НАВ' },
+  { key: 'phobia', label: 'Фобія', code: 'ФОБ' },
+  { key: 'baggage', label: 'Багаж', code: 'БАГ' },
+  { key: 'trait', label: 'Риса / Факт', code: 'ФКТ' }
 ];
 
 export function playTerminalSound(kind = 'beep') {

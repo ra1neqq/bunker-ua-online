@@ -13,7 +13,9 @@ export const TRAIT_KEYS = [
   'profession',
   'biology',
   'health',
+  'physique',
   'hobby',
+  'skill',
   'phobia',
   'baggage',
   'trait'
@@ -23,7 +25,9 @@ export const TRAIT_LABELS = {
   profession: 'Професія',
   biology: 'Біологія',
   health: "Здоров'я",
+  physique: 'Статура',
   hobby: 'Хобі',
+  skill: 'Навичка',
   phobia: 'Фобія',
   baggage: 'Багаж',
   trait: 'Риса / Факт'
@@ -741,7 +745,9 @@ export class GameManager {
       professions: shuffle(CARDS_DB.professions),
       biology: shuffle(CARDS_DB.biology),
       health: shuffle(CARDS_DB.health),
+      physique: shuffle(CARDS_DB.physique),
       hobbies: shuffle(CARDS_DB.hobbies),
+      skills: shuffle(CARDS_DB.skills),
       phobias: shuffle(CARDS_DB.phobias),
       baggage: shuffle(CARDS_DB.baggage),
       traits: shuffle(CARDS_DB.traits),
@@ -782,7 +788,9 @@ export class GameManager {
         profession: { value: buildProfessionWithExp(rawProf, bioObj.age), revealed: false },
         biology: { value: bioObj.text, revealed: false },
         health: { value: drawFromDeck(decks.health, CARDS_DB.health), revealed: false },
+        physique: { value: drawFromDeck(decks.physique, CARDS_DB.physique), revealed: false },
         hobby: { value: drawFromDeck(decks.hobbies, CARDS_DB.hobbies), revealed: false },
+        skill: { value: drawFromDeck(decks.skills, CARDS_DB.skills), revealed: false },
         phobia: { value: drawFromDeck(decks.phobias, CARDS_DB.phobias), revealed: false },
         baggage: { value: drawFromDeck(decks.baggage, CARDS_DB.baggage), revealed: false },
         trait: { value: drawFromDeck(decks.traits, CARDS_DB.traits), revealed: false }
@@ -992,9 +1000,19 @@ export class GameManager {
         summary = `${player.nickname} активує «${sc.title}» -> стан здоров'я гравця ${target.nickname} змінено${target.cards.health.revealed ? `: ${target.cards.health.value}` : ''}!`;
         break;
       }
+      case 'reroll_physique': {
+        target.cards.physique.value = drawFromDeck(decks.physique, CARDS_DB.physique);
+        summary = `${player.nickname} активує «${sc.title}» -> статура гравця ${target.nickname} змінена${target.cards.physique.revealed ? `: ${target.cards.physique.value}` : ''}!`;
+        break;
+      }
       case 'reroll_hobby': {
         target.cards.hobby.value = drawFromDeck(decks.hobbies, CARDS_DB.hobbies);
         summary = `${player.nickname} активує «${sc.title}» -> ${target.nickname} отримує нове хобі${target.cards.hobby.revealed ? `: ${target.cards.hobby.value}` : ''}!`;
+        break;
+      }
+      case 'reroll_skill': {
+        target.cards.skill.value = drawFromDeck(decks.skills, CARDS_DB.skills);
+        summary = `${player.nickname} активує «${sc.title}» -> навичка гравця ${target.nickname} оновлена${target.cards.skill.revealed ? `: ${target.cards.skill.value}` : ''}!`;
         break;
       }
       case 'reroll_baggage': {
@@ -1042,6 +1060,13 @@ export class GameManager {
         summary = `${player.nickname} використовує «${sc.title}» та міняється хобі з гравцем ${target.nickname}!`;
         break;
       }
+      case 'swap_skill': {
+        const tmp = player.cards.skill.value;
+        player.cards.skill.value = target.cards.skill.value;
+        target.cards.skill.value = tmp;
+        summary = `${player.nickname} використовує «${sc.title}» та обмінюється навичками з гравцем ${target.nickname}!`;
+        break;
+      }
       case 'extra_baggage': {
         const extra = drawFromDeck(decks.baggage, CARDS_DB.baggage);
         player.cards.baggage.value = `${player.cards.baggage.value} + [Бонус: ${extra}]`;
@@ -1065,14 +1090,18 @@ export class GameManager {
       case 'force_reveal_profession':
       case 'force_reveal_biology':
       case 'force_reveal_phobia':
-      case 'force_reveal_trait': {
+      case 'force_reveal_trait':
+      case 'force_reveal_skill':
+      case 'force_reveal_physique': {
         const mapKey = {
           force_reveal_random: null,
           force_reveal_health: 'health',
           force_reveal_profession: 'profession',
           force_reveal_biology: 'biology',
           force_reveal_phobia: 'phobia',
-          force_reveal_trait: 'trait'
+          force_reveal_trait: 'trait',
+          force_reveal_skill: 'skill',
+          force_reveal_physique: 'physique'
         }[sc.effect];
         const rev = this.forceRevealHelper(target, mapKey);
         if (rev) {
@@ -1433,7 +1462,9 @@ export class GameManager {
           p.cards.profession?.value,
           p.cards.biology?.value,
           p.cards.health?.value,
+          p.cards.physique?.value,
           p.cards.hobby?.value,
+          p.cards.skill?.value,
           p.cards.phobia?.value,
           p.cards.baggage?.value,
           p.cards.trait?.value

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { IdCard, Users, Vote, AlertTriangle, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   socket,
   playerId,
@@ -15,7 +15,7 @@ import HeaderBar from './components/HeaderBar.jsx';
 import WorldInfoModal from './components/WorldInfoModal.jsx';
 import MyCardTab from './components/MyCardTab.jsx';
 import PlayersTableTab from './components/PlayersTableTab.jsx';
-import VotingPanel from './components/VotingPanel.jsx';
+import VotingPanel, { TerminalLogPanel } from './components/VotingPanel.jsx';
 import SpecialCardModal from './components/SpecialCardModal.jsx';
 import FinaleScreen from './components/FinaleScreen.jsx';
 
@@ -35,7 +35,7 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [inviteCode, setInviteCode] = useState(getUrlInviteCode);
-  const [activeTab, setActiveTab] = useState('my-card'); // my-card | table | voting
+  const [worldExpanded, setWorldExpanded] = useState(true);
   const [worldModalOpen, setWorldModalOpen] = useState(false);
   const [pendingSpecialCard, setPendingSpecialCard] = useState(null);
   const [banner, setBanner] = useState(null);
@@ -44,12 +44,18 @@ export default function App() {
   const prevPhaseRef = useRef('');
   const prevTurnKeyRef = useRef('');
 
+  const scrollToSection = (id) => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   useEffect(() => {
     const onConnect = () => {
       setConnected(true);
       const savedCode = getSavedRoomCode();
       const urlCode = getUrlInviteCode();
-      // If user has an active saved session (and didn't open a different room invite), resume automatically
       if (!urlCode || urlCode === savedCode) {
         socket.emit('session:resume', {
           playerId,
@@ -68,7 +74,6 @@ export default function App() {
       setError('');
       saveRoomCode(nextRoom.code);
 
-      // Sync ?room=CODE in browser URL so refresh / native share always keeps the room link
       try {
         const url = new URL(window.location.href);
         if (url.searchParams.get('room') !== nextRoom.code) {
@@ -79,7 +84,7 @@ export default function App() {
         // ignore URL errors
       }
 
-      // Auto-open World Info Dossier once at the start of a new game
+      // Open World Info Modal once on Round 1 start
       const gameKey = `${nextRoom.code}_${nextRoom.catastrophe?.id || ''}`;
       if (
         nextRoom.phase === 'discussion' &&
@@ -88,8 +93,8 @@ export default function App() {
         shownRound1DossierRef.current !== gameKey
       ) {
         shownRound1DossierRef.current = gameKey;
+        setWorldExpanded(true);
         setWorldModalOpen(true);
-        setActiveTab('my-card');
       }
 
       // Notify player with beep when their 1-minute turn begins
@@ -104,10 +109,10 @@ export default function App() {
         playTerminalSound('reveal');
       }
 
-      // Switch attention when voting starts
+      // Alert & scroll to voting section when voting begins
       if (nextRoom.phase === 'voting' && prevPhaseRef.current !== 'voting') {
         playTerminalSound('alarm');
-        setActiveTab('voting');
+        setTimeout(() => scrollToSection('voting-section'), 120);
       }
       prevPhaseRef.current = nextRoom.phase;
     };
@@ -307,12 +312,8 @@ export default function App() {
   };
 
   const me = room?.players?.find((p) => p.isMe) || null;
-  const closedCount = me ? me.totalTraits - me.revealedCount : 0;
-  const needsMyVote =
-    room?.phase === 'voting' &&
-    me?.alive &&
-    room.voting?.eligibleVoters.includes(me.id) &&
-    !room.voting?.myVoteTargetId;
+  const prioritizeVotingTop =
+    room?.phase === 'voting' || Boolean(room?.turn?.allDone);
 
   return (
     <div className="bunker-bg scanlines min-h-screen text-zinc-100">
@@ -379,38 +380,23 @@ export default function App() {
         />
       )}
 
-      {/* 4. Active Gameplay (Discussion / Voting) */}
+      {/* 4. Active Gameplay — UNIFIED SINGLE-SCREEN DASHBOARD (No Tabs!) */}
       {room && (room.phase === 'discussion' || room.phase === 'voting') && (
-        <div className="min-h-screen flex flex-col pb-24">
+        <div className="min-h-screen flex flex-col pb-10">
           <HeaderBar
             room={room}
             connected={connected}
+            worldExpanded={worldExpanded}
+            onToggleWorldExpanded={() => setWorldExpanded((v) => !v)}
             onOpenWorldModal={() => setWorldModalOpen(true)}
             onTimerControl={handleTimerControl}
             onEndTurn={handleEndTurn}
-            onGoToVoting={() => setActiveTab('voting')}
+            onScrollToSection={scrollToSection}
             onLeaveRoom={handleLeaveRoom}
           />
 
-          {/* Urgent Voting Callout if user is on another tab */}
-          {room.phase === 'voting' && activeTab !== 'voting' && (
-            <div className="max-w-3xl w-full mx-auto px-3 pt-3">
-              <button
-                type="button"
-                onClick={() => setActiveTab('voting')}
-                className="w-full rounded-xl bg-red-600/25 border border-red-500 px-3.5 py-2.5 flex items-center justify-between text-xs font-mono-tech text-red-200 animate-vote-pulse cursor-pointer"
-              >
-                <span className="flex items-center gap-2 font-bold">
-                  <AlertTriangle className="w-4 h-4 text-red-400" />
-                  ТРИВАЄ ТАЄМНЕ ГОЛОСУВАННЯ!
-                </span>
-                <span className="underline font-bold">Перейти &rarr;</span>
-              </button>
-            </div>
-          )}
-
           {error && (
-            <div className="max-w-3xl w-full mx-auto px-3 pt-3">
+            <div className="max-w-7xl w-full mx-auto px-3 pt-3">
               <div className="rounded-xl bg-red-500/15 border border-red-500/40 px-3.5 py-2 flex items-center justify-between text-xs text-red-200">
                 <span>{error}</span>
                 <button
@@ -424,22 +410,9 @@ export default function App() {
             </div>
           )}
 
-          <main className="flex-1 max-w-3xl w-full mx-auto px-3 py-4">
-            {activeTab === 'my-card' && (
-              <MyCardTab
-                me={me}
-                phase={room.phase}
-                turn={room.turn}
-                onRevealTrait={handleRevealTrait}
-                onEndTurn={handleEndTurn}
-                onShowSpecial={handleShowSpecial}
-                onRequestActivateSpecial={handleRequestActivateSpecial}
-              />
-            )}
-
-            {activeTab === 'table' && <PlayersTableTab room={room} />}
-
-            {activeTab === 'voting' && (
+          <main className="flex-1 max-w-7xl w-full mx-auto px-3 py-4 space-y-5">
+            {/* When voting is active or all turns finished, elevate Voting Panel to the very top */}
+            {prioritizeVotingTop && (
               <VotingPanel
                 room={room}
                 me={me}
@@ -448,65 +421,40 @@ export default function App() {
                 onForceFinishVoting={handleForceFinishVoting}
               />
             )}
-          </main>
 
-          {/* Mobile-First Bottom Tab Navigation */}
-          <nav className="fixed bottom-0 inset-x-0 z-40 bg-[#0b0e13]/95 backdrop-blur-md border-t border-zinc-800/90 px-2 py-2">
-            <div className="max-w-lg mx-auto grid grid-cols-3 gap-1.5">
-              <button
-                type="button"
-                onClick={() => setActiveTab('my-card')}
-                className={`py-2 px-2 rounded-xl flex flex-col items-center justify-center gap-1 font-mono-tech text-[11px] font-semibold transition cursor-pointer ${
-                  activeTab === 'my-card'
-                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                }`}
-              >
-                <div className="relative">
-                  <IdCard className="w-5 h-5" />
-                  {closedCount > 0 && (
-                    <span className="absolute -top-1.5 -right-3 px-1 rounded bg-zinc-800 text-[9px] text-zinc-300">
-                      {closedCount}
-                    </span>
-                  )}
-                </div>
-                <span>Моя картка</span>
-              </button>
+            {/* Main Unified Split: My Card (Left) + Friends Table & Voting/Logs (Right) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Column: My Personal Dossier (9 Traits + 2 Special Action Cards) */}
+              <div className="lg:col-span-5">
+                <MyCardTab
+                  me={me}
+                  phase={room.phase}
+                  turn={room.turn}
+                  onRevealTrait={handleRevealTrait}
+                  onEndTurn={handleEndTurn}
+                  onShowSpecial={handleShowSpecial}
+                  onRequestActivateSpecial={handleRequestActivateSpecial}
+                />
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('table')}
-                className={`py-2 px-2 rounded-xl flex flex-col items-center justify-center gap-1 font-mono-tech text-[11px] font-semibold transition cursor-pointer ${
-                  activeTab === 'table'
-                    ? 'bg-lime-500/20 text-lime-300 border border-lime-500/40'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                }`}
-              >
-                <Users className="w-5 h-5" />
-                <span>Стіл гравців</span>
-              </button>
+              {/* Right Column: Friends Table + Voting Control + Event Log */}
+              <div className="lg:col-span-7 space-y-5">
+                <PlayersTableTab room={room} />
 
-              <button
-                type="button"
-                onClick={() => setActiveTab('voting')}
-                className={`py-2 px-2 rounded-xl flex flex-col items-center justify-center gap-1 font-mono-tech text-[11px] font-semibold transition cursor-pointer ${
-                  activeTab === 'voting'
-                    ? 'bg-red-500/25 text-red-300 border border-red-500/50'
-                    : room.phase === 'voting'
-                    ? 'bg-red-950/60 text-red-300 border border-red-500/40 animate-vote-pulse'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                }`}
-              >
-                <div className="relative">
-                  <Vote className="w-5 h-5" />
-                  {needsMyVote && (
-                    <span className="absolute -top-1 -right-2 w-2.5 h-2.5 rounded-full bg-red-500 animate-ping" />
-                  )}
-                </div>
-                <span>Голосування</span>
-              </button>
+                {!prioritizeVotingTop && (
+                  <VotingPanel
+                    room={room}
+                    me={me}
+                    onStartVoting={handleStartVoting}
+                    onCastVote={handleCastVote}
+                    onForceFinishVoting={handleForceFinishVoting}
+                  />
+                )}
+
+                <TerminalLogPanel logs={room.logs} />
+              </div>
             </div>
-          </nav>
+          </main>
 
           {/* Modals */}
           <WorldInfoModal

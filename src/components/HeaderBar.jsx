@@ -10,17 +10,21 @@ import {
   Mic,
   ArrowRight,
   SkipForward,
-  CheckCircle2
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { playTerminalSound } from '../constants.js';
 
 export default function HeaderBar({
   room,
   connected,
+  worldExpanded,
+  onToggleWorldExpanded,
   onOpenWorldModal,
   onTimerControl,
   onEndTurn,
-  onGoToVoting,
+  onScrollToSection,
   onLeaveRoom
 }) {
   const [displayMs, setDisplayMs] = useState(room.timer?.remainingMs || 0);
@@ -64,16 +68,16 @@ export default function HeaderBar({
   const isTurnActive = room.phase === 'discussion' && turn && !turn.allDone;
 
   return (
-    <header className="sticky top-0 z-40 bg-[#0b0e13]/95 backdrop-blur-md border-b border-zinc-800/90 px-3 py-2.5">
-      <div className="max-w-3xl mx-auto space-y-2">
-        {/* Row 1: Room info + Leave */}
-        <div className="flex items-center justify-between gap-2">
+    <header className="sticky top-0 z-40 bg-[#0b0e13]/95 backdrop-blur-md border-b border-zinc-800/90 px-3 py-2">
+      <div className="max-w-7xl mx-auto space-y-2">
+        {/* Row 1: Room info + Quick mobile jump anchors + World dossier + Leave */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 font-mono-tech text-xs font-bold text-amber-300">
               #{room.code}
             </span>
             <span className="font-mono-tech text-xs text-zinc-300">
-              РАУНД <strong className="text-zinc-100">{room.round}</strong>
+              Р<strong className="text-zinc-100">{room.round}</strong>
             </span>
             <span className="text-zinc-700">|</span>
             <span className="font-mono-tech text-xs text-lime-400">
@@ -81,13 +85,57 @@ export default function HeaderBar({
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1.5 ml-auto">
+            {/* Quick smooth scroll anchors on mobile */}
+            <div className="flex lg:hidden items-center gap-1 mr-1">
+              <button
+                type="button"
+                onClick={() => onScrollToSection('my-card-section')}
+                className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono-tech text-amber-300 cursor-pointer"
+              >
+                Я
+              </button>
+              <button
+                type="button"
+                onClick={() => onScrollToSection('friends-section')}
+                className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono-tech text-lime-300 cursor-pointer"
+              >
+                Стіл
+              </button>
+              <button
+                type="button"
+                onClick={() => onScrollToSection('voting-section')}
+                className={`px-2 py-1 rounded border text-[10px] font-mono-tech cursor-pointer ${
+                  room.phase === 'voting'
+                    ? 'bg-red-600 border-red-400 text-white font-bold animate-pulse'
+                    : 'bg-zinc-900 border-zinc-800 text-red-300'
+                }`}
+              >
+                Голос
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onToggleWorldExpanded}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 font-mono-tech text-[11px] font-semibold cursor-pointer"
+            >
+              <Radiation className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Катастрофа й Бункер</span>
+              <span className="sm:hidden">Умови</span>
+              {worldExpanded ? (
+                <ChevronUp className="w-3 h-3" />
+              ) : (
+                <ChevronDown className="w-3 h-3" />
+              )}
+            </button>
+
             {!connected && (
               <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-500/20 text-red-300 text-[10px] font-mono-tech">
                 <WifiOff className="w-3 h-3" />
-                Офлайн
               </span>
             )}
+
             <button
               type="button"
               onClick={onLeaveRoom}
@@ -99,27 +147,44 @@ export default function HeaderBar({
           </div>
         </div>
 
-        {/* Row 2: Catastrophe & Bunker Modal Button */}
-        <button
-          type="button"
-          onClick={onOpenWorldModal}
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-left transition cursor-pointer"
-        >
-          <Radiation className="w-4 h-4 text-amber-400 shrink-0" />
-          <div className="truncate flex-1">
-            <span className="text-[11px] font-mono-tech uppercase text-amber-300 block leading-tight">
-              Катастрофа й Бункер (відкрити досьє)
-            </span>
-            <span className="text-xs font-semibold text-zinc-100 truncate block">
-              {room.catastrophe?.title} • {room.bunker?.area} • Ізоляція {room.catastrophe?.duration}
-            </span>
+        {/* Expanded Inline Catastrophe & Bunker Summary */}
+        {worldExpanded && room.catastrophe && room.bunker && (
+          <div className="rounded-xl bg-zinc-950/95 border border-amber-500/35 p-3 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between font-mono-tech text-[11px] text-red-300">
+                <span className="uppercase font-bold">Катастрофа: {room.catastrophe.title}</span>
+                <span>
+                  Руйнування {room.catastrophe.destruction} • {room.catastrophe.duration}
+                </span>
+              </div>
+              <p className="text-zinc-300 leading-relaxed">{room.catastrophe.description}</p>
+            </div>
+            <div className="space-y-1 border-t md:border-t-0 md:border-l border-zinc-800 pt-2 md:pt-0 md:pl-3">
+              <div className="flex items-center justify-between font-mono-tech text-[11px] text-lime-300">
+                <span className="uppercase font-bold">Бункер [{room.bunker.area}]</span>
+                <button
+                  type="button"
+                  onClick={onOpenWorldModal}
+                  className="underline text-amber-300 cursor-pointer"
+                >
+                  Повне вікно
+                </button>
+              </div>
+              <div className="text-zinc-200 font-medium">{room.bunker.title}</div>
+              <div className="text-zinc-400">
+                <strong className="text-zinc-300">Запаси:</strong> {room.bunker.resources.join(' • ')}
+              </div>
+              <div className="text-zinc-400">
+                <strong className="text-zinc-300">Оснащення:</strong> {room.bunker.features.join(' • ')}
+              </div>
+            </div>
           </div>
-        </button>
+        )}
 
-        {/* Row 3: Live Turn Speaker Queue + 1-Minute Timer */}
+        {/* Row 2: Live Turn Speaker Queue + 1-Minute Timer */}
         {isTurnActive && (
           <div
-            className={`rounded-xl px-3 py-2 border flex flex-wrap items-center justify-between gap-2 ${
+            className={`rounded-xl px-3 py-1.5 border flex flex-wrap items-center justify-between gap-2 ${
               turn.isMyTurn
                 ? 'bg-lime-500/15 border-lime-400/50'
                 : 'bg-zinc-900/90 border-zinc-700/90'
@@ -131,24 +196,23 @@ export default function HeaderBar({
                   turn.isMyTurn ? 'text-lime-400 animate-pulse' : 'text-amber-400'
                 }`}
               />
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-zinc-100 truncate">
-                  {turn.isMyTurn ? (
-                    <span className="text-lime-300">ВАШ ХІД! (1 картка + промова)</span>
-                  ) : (
-                    <span>
-                      Виступає: <strong className="text-amber-300">{turn.currentNickname}</strong>
+              <div className="text-xs font-bold text-zinc-100 truncate">
+                {turn.isMyTurn ? (
+                  <span className="text-lime-300">
+                    ВАШ ХІД! {turn.myRevealedTraitThisRound ? 'Промова (картку відкрито ✓)' : 'Відкрийте 1 картку'}
+                  </span>
+                ) : (
+                  <span>
+                    Хід: <strong className="text-amber-300">{turn.currentNickname}</strong>{' '}
+                    <span className="font-mono-tech text-[11px] text-zinc-400 font-normal">
+                      ({Math.min(turn.currentIndex + 1, turn.order.length)}/{turn.order.length})
                     </span>
-                  )}
-                </div>
-                <div className="text-[10px] font-mono-tech text-zinc-400">
-                  Черга в раунді: {Math.min(turn.currentIndex + 1, turn.order.length)} з {turn.order.length}
-                </div>
+                  </span>
+                )}
               </div>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 ml-auto">
-              {/* 1-Minute Countdown */}
               <div
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono-tech text-xs font-bold ${
                   totalSec <= 10
@@ -187,14 +251,13 @@ export default function HeaderBar({
                 )}
               </div>
 
-              {/* End Turn / Host Skip */}
               {turn.isMyTurn && turn.myRevealedTraitThisRound && (
                 <button
                   type="button"
                   onClick={() => onEndTurn(false)}
-                  className="px-2.5 py-1.5 rounded-lg bg-lime-500 hover:bg-lime-400 text-zinc-950 font-mono-tech text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-lime-500 hover:bg-lime-400 text-zinc-950 font-mono-tech text-[11px] font-extrabold flex items-center gap-1 cursor-pointer"
                 >
-                  Далі
+                  Передати хід
                   <ArrowRight className="w-3 h-3" />
                 </button>
               )}
@@ -204,7 +267,7 @@ export default function HeaderBar({
                   type="button"
                   onClick={() => onEndTurn(true)}
                   title="Передати хід наступному гравцю"
-                  className="px-2 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 font-mono-tech text-[10px] flex items-center gap-1 cursor-pointer"
+                  className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-300 font-mono-tech text-[10px] flex items-center gap-1 cursor-pointer"
                 >
                   <SkipForward className="w-3 h-3" />
                   Скіп
@@ -214,20 +277,12 @@ export default function HeaderBar({
           </div>
         )}
 
-        {/* All Turns Done Strip */}
         {room.phase === 'discussion' && turn?.allDone && (
-          <div className="rounded-xl px-3 py-2 bg-red-950/40 border border-red-500/40 flex items-center justify-between gap-2">
+          <div className="rounded-xl px-3 py-1.5 bg-red-950/45 border border-red-500/40 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-mono-tech text-red-200">
               <CheckCircle2 className="w-4 h-4 text-lime-400 shrink-0" />
-              Усі відкрили по 1 картці в Раунді {room.round}!
+              Усі живі гравці відкрили по 1 картці в Раунді {room.round}! Час голосувати.
             </span>
-            <button
-              type="button"
-              onClick={onGoToVoting}
-              className="px-3 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white font-mono-tech text-[11px] font-bold cursor-pointer shrink-0"
-            >
-              До голосування &rarr;
-            </button>
           </div>
         )}
       </div>
