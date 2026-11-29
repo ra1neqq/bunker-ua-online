@@ -5,7 +5,9 @@ import {
   Skull,
   Shield,
   VolumeX,
-  Sparkles
+  Sparkles,
+  Mic,
+  Check
 } from 'lucide-react';
 import { TRAIT_META } from '../constants.js';
 
@@ -15,6 +17,10 @@ export default function PlayersTableTab({ room }) {
     if (a.alive === b.alive) return 0;
     return a.alive ? -1 : 1;
   });
+
+  const currentSpeakerId =
+    room.phase === 'discussion' && !room.turn?.allDone ? room.turn?.currentPlayerId : null;
+  const revealedThisRoundSet = new Set(room.turn?.revealedPlayerIds || []);
 
   return (
     <div className="space-y-3.5">
@@ -32,6 +38,8 @@ export default function PlayersTableTab({ room }) {
           const visibleSpecials = (p.specialCards || []).filter(
             (sc) => sc.revealed || sc.used
           );
+          const isSpeakingNow = currentSpeakerId === p.id;
+          const openedInRound = revealedThisRoundSet.has(p.id);
 
           return (
             <div
@@ -39,6 +47,8 @@ export default function PlayersTableTab({ room }) {
               className={`rounded-2xl p-4 border transition ${
                 !p.alive
                   ? 'bg-zinc-950/60 border-red-900/40 opacity-80'
+                  : isSpeakingNow
+                  ? 'terminal-panel-green border-lime-400/60'
                   : p.isMe
                   ? 'terminal-panel border-amber-500/45'
                   : 'terminal-panel'
@@ -71,6 +81,20 @@ export default function PlayersTableTab({ room }) {
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {isSpeakingNow && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-lime-500/25 text-lime-200 text-[10px] font-mono-tech font-bold">
+                      <Mic className="w-3 h-3 animate-pulse" />
+                      Хід
+                    </span>
+                  )}
+                  {!isSpeakingNow && p.alive && openedInRound && (
+                    <span
+                      title="Відкрив картку в цьому раунді"
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-zinc-800 text-lime-300 text-[10px] font-mono-tech"
+                    >
+                      <Check className="w-3 h-3" /> Р{room.round}
+                    </span>
+                  )}
                   {p.voteShield && p.alive && (
                     <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono-tech">
                       <Shield className="w-3 h-3" /> Імунітет

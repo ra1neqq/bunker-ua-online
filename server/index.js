@@ -26,7 +26,12 @@ const io = new Server(server, {
   pingInterval: 15000
 });
 
-const game = new GameManager();
+const game = new GameManager({
+  onAutoChange: (room) => {
+    broadcastRoomState(room);
+    maybeRunCurrentBotTurn(room);
+  }
+});
 
 // Periodic cleanup of empty or inactive rooms (> 2 hours)
 setInterval(() => {
@@ -73,39 +78,65 @@ function broadcastRoomState(room) {
   }
 }
 
-function scheduleBotRoundReveals(room) {
-  if (!room || room.phase !== 'discussion') return;
+function maybeRunCurrentBotTurn(room) {
+  if (!room || room.phase !== 'discussion' || !room.turn || room.turn.allDone) return;
   const code = room.code;
   const targetRound = room.round;
-  const bots = room.players.filter((p) => p.isBot && p.alive);
+  const targetIdx = room.turn.currentIndex;
+  const currentId = room.turn.currentPlayerId;
 
-  bots.forEach((bot, idx) => {
-    setTimeout(() => {
-      const liveRoom = game.rooms.get(code);
-      if (!liveRoom || liveRoom.phase !== 'discussion' || liveRoom.round !== targetRound) return;
-      const liveBot = liveRoom.players.find((p) => p.id === bot.id);
-      if (!liveBot || !liveBot.alive || !liveBot.cards) return;
+  const bot = room.players.find((p) => p.id === currentId && p.isBot && p.alive);
+  if (!bot) return;
 
+  const lockKey = `${targetRound}_${targetIdx}_${bot.id}`;
+  if (room._botTurnLock === lockKey) return;
+  room._botTurnLock = lockKey;
+
+  setTimeout(() => {
+    const liveRoom = game.rooms.get(code);
+    if (
+      !liveRoom ||
+      liveRoom.phase !== 'discussion' ||
+      liveRoom.round !== targetRound ||
+      liveRoom.turn?.currentPlayerId !== bot.id
+    ) {
+      return;
+    }
+
+    const liveBot = liveRoom.players.find((p) => p.id === bot.id && p.alive);
+    if (!liveBot || !liveBot.cards) return;
+
+    if (!liveRoom.turn.revealedBy[liveBot.id]) {
       const closedKeys = TRAIT_KEYS.filter((k) => !liveBot.cards[k].revealed);
-      if (closedKeys.length === 0) return;
-
-      const pickKey =
-        targetRound === 1 && closedKeys.includes('profession')
-          ? 'profession'
-          : closedKeys[Math.floor(Math.random() * closedKeys.length)];
-
-      const res = game.revealCard({ code, playerId: liveBot.id, traitKey: pickKey });
-      if (!res.error) {
-        if (targetRound >= 2 && Math.random() < 0.35) {
-          const hiddenSc = (liveBot.specialCards || []).find((c) => !c.revealed && !c.used);
-          if (hiddenSc) {
-            game.showSpecialCard({ code, playerId: liveBot.id, cardId: hiddenSc.id });
-          }
-        }
-        broadcastRoomState(liveRoom);
+      if (closedKeys.length > 0) {
+        const pickKey =
+          targetRound === 1 && closedKeys.includes('profession')
+            ? 'profession'
+            : closedKeys[Math.floor(Math.random() * closedKeys.length)];
+        game.revealCard({ code, playerId: liveBot.id, traitKey: pickKey });
       }
-    }, 1400 + idx * 850).unref?.();
-  });
+    }
+
+    if (targetRound >= 2 && Math.random() < 0.3) {
+      const hiddenSc = (liveBot.specialCards || []).find((c) => !c.revealed && !c.used);
+      if (hiddenSc) {
+        game.showSpecialCard({ code, playerId: liveBot.id, cardId: hiddenSc.id });
+      }
+    }
+
+    broadcastRoomState(liveRoom);
+
+    // After short "speech" pause, bot finishes its turn and hands mic to next player
+    setTimeout(() => {
+      const r2 = game.rooms.get(code);
+      if (!r2 || r2.phase !== 'discussion' || r2.turn?.currentPlayerId !== bot.id) return;
+      const endRes = game.endTurn({ code, playerId: bot.id });
+      if (!endRes.error) {
+        broadcastRoomState(endRes.room);
+        maybeRunCurrentBotTurn(endRes.room);
+      }
+    }, 1100).unref?.();
+  }, 1200).unref?.();
 }
 
 function afterVoteResolutionCheck(room, prevStage) {
@@ -125,7 +156,7 @@ function afterVoteResolutionCheck(room, prevStage) {
       subtitle: room.lastVoteResult.message
     });
     if (room.phase === 'discussion') {
-      scheduleBotRoundReveals(room);
+      maybeRunCurrentBotTurn(room);
     }
   }
 }
@@ -238,6 +269,7 @@ io.on('connection', (socket) => {
     const updatedRoom = game.leaveRoom(pid);
     if (updatedRoom) {
       broadcastRoomState(updatedRoom);
+      maybeRunCurrentBotTurn(updatedRoom);
     }
     socket.emit('room:left');
     ack?.({ ok: true });
@@ -286,7 +318,7 @@ io.on('connection', (socket) => {
       title: `КАТАСТРОФА: ${res.room.catastrophe.title}`,
       subtitle: `Місць у бункері: ${res.room.settings.bunkerSlots} з ${res.room.players.length}`
     });
-    scheduleBotRoundReveals(res.room);
+    maybeRunCurrentBotTurn(res.room);
     return ack?.({ ok: true });
   });
 
@@ -317,6 +349,16 @@ io.on('connection', (socket) => {
     return ack?.({ ok: true });
   });
 
+  socket.on('turn:end', ({ code, playerId, forceByHost }, ack) => {
+    const pid = String(playerId || authPlayerId || '').trim();
+    const res = game.endTurn({ code, playerId: pid, forceByHost: Boolean(forceByHost) });
+    if (res.error) return ack?.({ error: res.error });
+
+    broadcastRoomState(res.room);
+    maybeRunCurrentBotTurn(res.room);
+    return ack?.({ ok: true });
+  });
+
   socket.on('special:show', ({ code, playerId, cardId }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
     const res = game.showSpecialCard({ code, playerId: pid, cardId });
@@ -342,9 +384,9 @@ io.on('connection', (socket) => {
     return ack?.({ ok: true });
   });
 
-  socket.on('vote:start', ({ code, playerId }, ack) => {
+  socket.on('vote:start', ({ code, playerId, force }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
-    const res = game.startVoting({ code, playerId: pid });
+    const res = game.startVoting({ code, playerId: pid, force: Boolean(force) });
     if (res.error) return ack?.({ error: res.error });
 
     broadcastRoomState(res.room);

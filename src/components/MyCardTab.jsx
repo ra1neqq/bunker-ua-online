@@ -14,7 +14,10 @@ import {
   Compass,
   AlertTriangle,
   Backpack,
-  Fingerprint
+  Fingerprint,
+  Mic,
+  ArrowRight,
+  Hourglass
 } from 'lucide-react';
 import { TRAIT_META } from '../constants.js';
 
@@ -31,16 +34,76 @@ const ICON_MAP = {
 export default function MyCardTab({
   me,
   phase,
+  turn,
   onRevealTrait,
+  onEndTurn,
   onShowSpecial,
   onRequestActivateSpecial
 }) {
   if (!me || !me.cards) return null;
 
-  const canAct = me.alive && (phase === 'discussion' || phase === 'voting');
+  const isMyTurn = phase === 'discussion' && Boolean(turn?.isMyTurn) && !turn?.allDone;
+  const alreadyOpenedThisRound = Boolean(turn?.myRevealedTraitThisRound);
+  const canOpenTraitNow = me.alive && isMyTurn && !alreadyOpenedThisRound;
+  const canUseSpecial = me.alive && (phase === 'discussion' || phase === 'voting');
 
   return (
     <div className="space-y-4">
+      {/* Turn Callout Banner for Current Player */}
+      {me.alive && phase === 'discussion' && turn && !turn.allDone && (
+        <div
+          className={`rounded-2xl p-4 border space-y-2.5 ${
+            isMyTurn
+              ? alreadyOpenedThisRound
+                ? 'bg-lime-950/35 border-lime-400/50'
+                : 'bg-amber-500/15 border-amber-400 shadow-lg shadow-amber-500/10'
+              : 'bg-zinc-900/75 border-zinc-800'
+          }`}
+        >
+          {isMyTurn ? (
+            alreadyOpenedThisRound ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-mono-tech uppercase text-lime-300 font-bold">
+                  <CheckCircle2 className="w-4 h-4 text-lime-400 shrink-0" />
+                  Картку на цей раунд відкрито! (Ліміт: 1 за раунд)
+                </div>
+                <p className="text-xs text-zinc-200 leading-relaxed">
+                  У вас триває ваша хвилина на виступ — поясніть іншим свою користь для бункера або передайте хід наступному гравцю.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onEndTurn(false)}
+                  className="w-full py-3 px-4 rounded-xl bg-lime-500 hover:bg-lime-400 text-zinc-950 font-mono-tech font-extrabold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition cursor-pointer"
+                >
+                  Завершити мій виступ &rarr; Передати хід
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-mono-tech uppercase text-amber-300 font-extrabold">
+                  <Mic className="w-4 h-4 text-amber-400 animate-bounce shrink-0" />
+                  ЗАРАЗ ВАША ЧЕРГА! У ВАС 1 ХВИЛИНА
+                </div>
+                <p className="text-xs text-zinc-200 leading-relaxed">
+                  Оберіть і відкрийте <strong>рівно ОДНУ</strong> закриту характеристику нижче, після чого аргументуйте свою цінність у бункері.
+                </p>
+              </div>
+            )
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="flex items-center gap-2 text-zinc-300 font-mono-tech">
+                <Hourglass className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                Зараз виступає: <strong className="text-amber-300">{turn.currentNickname}</strong>
+              </span>
+              <span className="text-[11px] font-mono-tech text-zinc-500">
+                {alreadyOpenedThisRound ? 'Ваш хід вже був ✓' : 'Очікуйте своєї черги'}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Player Status Strip */}
       <div
         className={`rounded-2xl p-3.5 border flex flex-wrap items-center justify-between gap-2 ${
@@ -86,8 +149,9 @@ export default function MyCardTab({
 
       {/* 7 Main Characteristics */}
       <div className="space-y-2.5">
-        <div className="text-xs font-mono-tech uppercase tracking-wider text-zinc-400 px-1">
-          Особова картка виживальника
+        <div className="flex items-center justify-between text-xs font-mono-tech uppercase tracking-wider text-zinc-400 px-1">
+          <span>Особова картка виживальника</span>
+          <span className="text-[11px] text-amber-400/90">1 картка / раунд</span>
         </div>
 
         <div className="grid grid-cols-1 gap-2.5">
@@ -100,9 +164,7 @@ export default function MyCardTab({
               <div
                 key={key}
                 className={`rounded-2xl p-3.5 sm:p-4 border transition ${
-                  item.revealed
-                    ? 'terminal-panel-green'
-                    : 'terminal-panel'
+                  item.revealed ? 'terminal-panel-green' : 'terminal-panel'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
@@ -134,15 +196,21 @@ export default function MyCardTab({
                     </div>
                   </div>
 
-                  {!item.revealed && canAct && (
-                    <button
-                      type="button"
-                      onClick={() => onRevealTrait(key)}
-                      className="shrink-0 self-center py-2.5 px-3.5 rounded-xl bg-amber-500/15 hover:bg-amber-500 hover:text-zinc-950 border border-amber-500/45 text-amber-300 font-mono-tech text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Eye className="w-3.5 h-3.5" />
-                      Відкрити всім
-                    </button>
+                  {!item.revealed && me.alive && (
+                    canOpenTraitNow ? (
+                      <button
+                        type="button"
+                        onClick={() => onRevealTrait(key)}
+                        className="shrink-0 self-center py-2.5 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 font-mono-tech text-xs font-extrabold flex items-center gap-1.5 transition shadow-md shadow-amber-500/20 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Відкрити всім
+                      </button>
+                    ) : (
+                      <span className="shrink-0 self-center px-2.5 py-1.5 rounded-lg bg-zinc-900/90 border border-zinc-800 font-mono-tech text-[10px] text-zinc-500">
+                        {alreadyOpenedThisRound ? 'Вже відкрито 1/1' : 'Не ваш хід'}
+                      </span>
+                    )
                   )}
                 </div>
               </div>
@@ -155,7 +223,7 @@ export default function MyCardTab({
       <div className="space-y-2.5 pt-2">
         <div className="flex items-center gap-2 text-xs font-mono-tech uppercase tracking-wider text-amber-400 px-1">
           <Sparkles className="w-4 h-4" />
-          Спецкарти дії ({me.specialCards.filter((c) => !c.used).length} доступно)
+          Спецкарти дії ({me.specialCards.filter((c) => !c.used).length} доступно • поза лімітом ходу)
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -198,7 +266,7 @@ export default function MyCardTab({
                 )}
               </div>
 
-              {!sc.used && canAct && (
+              {!sc.used && canUseSpecial && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"

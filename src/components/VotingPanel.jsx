@@ -3,11 +3,11 @@ import {
   Vote,
   AlertOctagon,
   CheckCircle2,
-  Shield,
   Skull,
   Terminal,
   Gavel,
-  Check
+  Check,
+  Mic
 } from 'lucide-react';
 
 export default function VotingPanel({
@@ -34,6 +34,11 @@ export default function VotingPanel({
     Boolean(me?.alive) &&
     voting.eligibleVoters.includes(me.id);
   const alreadyVoted = Boolean(voting?.myVoteTargetId);
+
+  const turn = room.turn;
+  const turnsCompletedCount = turn ? turn.completedIds.length : 0;
+  const turnsTotalCount = turn ? turn.order.length : 0;
+  const allTurnsDone = Boolean(turn?.allDone);
 
   return (
     <div className="space-y-4">
@@ -154,7 +159,7 @@ export default function VotingPanel({
             </div>
           )}
 
-          {/* Who already voted (without revealing targets!) */}
+          {/* Who already voted */}
           <div className="pt-2 border-t border-red-500/20">
             <div className="text-[11px] font-mono-tech text-zinc-400 mb-1.5">
               Статус бюлетенів:
@@ -195,7 +200,7 @@ export default function VotingPanel({
         </div>
       ) : (
         /* Discussion Phase Voting Control */
-        <div className="terminal-panel rounded-2xl p-4 sm:p-5 space-y-3">
+        <div className="terminal-panel rounded-2xl p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-xs font-mono-tech uppercase tracking-wider text-red-400">
               <Vote className="w-4 h-4" />
@@ -209,22 +214,44 @@ export default function VotingPanel({
             </span>
           </div>
 
-          <p className="text-xs text-zinc-300 leading-relaxed">
-            Коли кожен живий гравець відкрив по характеристиці та висловив аргументи, хост запускає таємне голосування на виліт.
-          </p>
-
-          {room.isHost ? (
+          {!allTurnsDone ? (
+            <div className="rounded-xl bg-zinc-950/85 border border-zinc-800 p-3.5 space-y-2">
+              <div className="flex items-center justify-between text-xs font-mono-tech">
+                <span className="flex items-center gap-1.5 text-amber-300">
+                  <Mic className="w-3.5 h-3.5 animate-pulse" />
+                  Тривають почергові виступи (по 1 хв)
+                </span>
+                <span className="text-zinc-400">
+                  {turnsCompletedCount} / {turnsTotalCount} виступили
+                </span>
+              </div>
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Зараз хід гравця <strong className="text-zinc-200">{turn?.currentNickname}</strong>. Голосування розблокується автоматично, щойно кожен відкриє свою 1 картку в цьому раунді.
+              </p>
+              {room.isHost && (
+                <div className="pt-1 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onStartVoting(true)}
+                    className="text-[11px] font-mono-tech text-zinc-500 hover:text-red-300 underline cursor-pointer"
+                  >
+                    Екстрено розпочати голосування зараз (авто-відкриття решти)
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : room.isHost ? (
             <button
               type="button"
-              onClick={onStartVoting}
-              className="w-full py-3.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-mono-tech font-extrabold text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-2 transition shadow-lg shadow-red-600/20 cursor-pointer"
+              onClick={() => onStartVoting(false)}
+              className="w-full py-3.5 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-mono-tech font-extrabold text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-2 transition shadow-lg shadow-red-600/25 animate-vote-pulse cursor-pointer"
             >
               <Gavel className="w-4 h-4" />
-              Запустити таємне голосування
+              Усі виступили — Запустити таємне голосування!
             </button>
           ) : (
-            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 px-3.5 py-2.5 text-xs font-mono-tech text-zinc-400 text-center">
-              Голосування запускає хост кімнати після завершення обговорення
+            <div className="rounded-xl bg-red-950/35 border border-red-500/35 px-3.5 py-3 text-xs font-mono-tech text-red-200 text-center">
+              Усі відкрили по 1 картці! Очікуємо запуску голосування хостом...
             </div>
           )}
         </div>

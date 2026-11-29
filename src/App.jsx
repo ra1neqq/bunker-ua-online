@@ -42,6 +42,7 @@ export default function App() {
 
   const shownRound1DossierRef = useRef('');
   const prevPhaseRef = useRef('');
+  const prevTurnKeyRef = useRef('');
 
   useEffect(() => {
     const onConnect = () => {
@@ -89,6 +90,18 @@ export default function App() {
         shownRound1DossierRef.current = gameKey;
         setWorldModalOpen(true);
         setActiveTab('my-card');
+      }
+
+      // Notify player with beep when their 1-minute turn begins
+      const turnKey = `${nextRoom.round}_${nextRoom.turn?.currentPlayerId || ''}`;
+      if (
+        nextRoom.phase === 'discussion' &&
+        nextRoom.turn?.isMyTurn &&
+        !nextRoom.turn?.allDone &&
+        prevTurnKeyRef.current !== turnKey
+      ) {
+        prevTurnKeyRef.current = turnKey;
+        playTerminalSound('reveal');
       }
 
       // Switch attention when voting starts
@@ -232,6 +245,13 @@ export default function App() {
     });
   };
 
+  const handleEndTurn = (forceByHost = false) => {
+    if (!room) return;
+    socket.emit('turn:end', { code: room.code, playerId, forceByHost }, (res) => {
+      if (res?.error) setError(res.error);
+    });
+  };
+
   const handleShowSpecial = (cardId) => {
     if (!room) return;
     playTerminalSound('reveal');
@@ -266,9 +286,9 @@ export default function App() {
     );
   };
 
-  const handleStartVoting = () => {
+  const handleStartVoting = (force = false) => {
     if (!room) return;
-    socket.emit('vote:start', { code: room.code, playerId }, (res) => {
+    socket.emit('vote:start', { code: room.code, playerId, force }, (res) => {
       if (res?.error) setError(res.error);
     });
   };
@@ -367,6 +387,8 @@ export default function App() {
             connected={connected}
             onOpenWorldModal={() => setWorldModalOpen(true)}
             onTimerControl={handleTimerControl}
+            onEndTurn={handleEndTurn}
+            onGoToVoting={() => setActiveTab('voting')}
             onLeaveRoom={handleLeaveRoom}
           />
 
@@ -407,7 +429,9 @@ export default function App() {
               <MyCardTab
                 me={me}
                 phase={room.phase}
+                turn={room.turn}
                 onRevealTrait={handleRevealTrait}
+                onEndTurn={handleEndTurn}
                 onShowSpecial={handleShowSpecial}
                 onRequestActivateSpecial={handleRequestActivateSpecial}
               />

@@ -83,9 +83,17 @@ function drawFromDeck(deck, fallbackArray) {
 }
 
 export class GameManager {
-  constructor() {
+  constructor({ onAutoChange } = {}) {
     /** @type {Map<string, object>} */
     this.rooms = new Map();
+    this.onAutoChange = onAutoChange || null;
+  }
+
+  clearRoomTimer(room) {
+    if (room && room._turnTimeout) {
+      clearTimeout(room._turnTimeout);
+      room._turnTimeout = null;
+    }
   }
 
   generateRoomCode() {
@@ -125,6 +133,7 @@ export class GameManager {
       const emptyTooLong = room.emptySince && now - room.emptySince > ROOM_TTL_MS;
       const zeroPlayersTooLong = room.players.length === 0 && now - room.lastActivityAt > 10 * 60 * 1000;
       if (inactiveTooLong || emptyTooLong || zeroPlayersTooLong) {
+        this.clearRoomTimer(room);
         this.rooms.delete(code);
         removed += 1;
       }
@@ -205,8 +214,10 @@ export class GameManager {
       catastrophe: null,
       bunker: null,
       decks: null,
+      turn: null,
       voting: null,
       lastVoteResult: null,
+      survivalOutcome: null,
       players: [
         {
           id: playerId,
@@ -382,6 +393,7 @@ export class GameManager {
 
     const realRemaining = room.players.filter((p) => !p.isBot && !p.id.startsWith('left_'));
     if (realRemaining.length === 0) {
+      this.clearRoomTimer(room);
       this.rooms.delete(room.code);
       return null;
     }
@@ -394,7 +406,10 @@ export class GameManager {
       }
     }
 
-    this.checkWinCondition(room);
+    const ended = this.checkWinCondition(room);
+    if (!ended && room.phase === 'discussion' && room.turn?.currentPlayerId === playerId) {
+      this.advanceTurnInternal(room);
+    }
     this.touchRoom(room);
     return room;
   }
@@ -487,49 +502,208 @@ export class GameManager {
     return { room };
   }
 
-  initRoundTimer(room) {
-    const sec = room.settings.discussionTimerSec;
-    if (sec > 0) {
-      room.timer = {
-        running: true,
-        endsAt: Date.now() + sec * 1000,
-        remainingMs: sec * 1000,
-        durationSec: sec
-      };
-    } else {
+  getTurnDurationMs() {
+    return Number(process.env.TURN_DURATION_MS) || 60000;
+  }
+
+  startRoundTurns(room) {
+    this.clearRoomTimer(room);
+    const alive = room.players.filter((p) => p.alive);
+    if (alive.length === 0) return;
+
+    const shift = (room.round - 1) % alive.length;
+    const rotated = [...alive.slice(shift), ...alive.slice(0, shift)].map((p) => p.id);
+
+    room.turn = {
+      order: rotated,
+      currentIndex: 0,
+      currentPlayerId: rotated[0],
+      revealedBy: {},
+      completedIds: [],
+      allDone: false
+    };
+
+    const starter = room.players.find((p) => p.id === rotated[0]);
+    if (starter) {
+      this.addLog(
+        room,
+        `Черга Раунду ${room.round}: хід починає ${starter.nickname} (1 хвилина на відкриття 1 картки та виступ).`,
+        'system'
+      );
+    }
+    this.startCurrentTurnTimer(room);
+  }
+
+  startCurrentTurnTimer(room, customMs) {
+    this.clearRoomTimer(room);
+    if (room.phase !== 'discussion' || !room.turn || room.turn.allDone || !room.turn.currentPlayerId) {
       room.timer = {
         running: false,
         endsAt: null,
         remainingMs: 0,
-        durationSec: 0
+        durationSec: 60
       };
+      return;
     }
+
+    const fullMs = this.getTurnDurationMs();
+    const ms = typeof customMs === 'number' && customMs > 0 ? customMs : fullMs;
+
+    room.timer = {
+      running: true,
+      endsAt: Date.now() + ms,
+      remainingMs: ms,
+      durationSec: Math.round(fullMs / 1000)
+    };
+
+    const code = room.code;
+    const expectedRound = room.round;
+    const expectedPlayerId = room.turn.currentPlayerId;
+
+    room._turnTimeout = setTimeout(() => {
+      this.handleTurnTimeout(code, expectedRound, expectedPlayerId);
+    }, ms);
+    room._turnTimeout.unref?.();
+  }
+
+  autoRevealForPlayer(room, player, reasonText) {
+    if (!player || !player.cards) return null;
+    const closedKeys = TRAIT_KEYS.filter((k) => !player.cards[k].revealed);
+    if (closedKeys.length === 0) return null;
+
+    const pickKey =
+      room.round === 1 && closedKeys.includes('profession')
+        ? 'profession'
+        : closedKeys[Math.floor(Math.random() * closedKeys.length)];
+
+    player.cards[pickKey].revealed = true;
+    if (room.turn) {
+      room.turn.revealedBy[player.id] = pickKey;
+    }
+    this.addLog(
+      room,
+      `${reasonText} У гравця ${player.nickname} автоматично відкрито «${TRAIT_LABELS[pickKey]}»: ${player.cards[pickKey].value}`,
+      'reveal'
+    );
+    return pickKey;
+  }
+
+  handleTurnTimeout(code, expectedRound, expectedPlayerId) {
+    const room = this.rooms.get(code);
+    if (!room || room.phase !== 'discussion' || room.round !== expectedRound) return;
+    if (!room.turn || room.turn.currentPlayerId !== expectedPlayerId) return;
+
+    const current = room.players.find((p) => p.id === expectedPlayerId);
+    if (current && current.alive && !room.turn.revealedBy[current.id]) {
+      this.autoRevealForPlayer(room, current, 'Час ходу (1 хв) вичерпано!');
+    }
+
+    this.advanceTurnInternal(room);
+    this.touchRoom(room);
+    if (this.onAutoChange) {
+      this.onAutoChange(room);
+    }
+  }
+
+  advanceTurnInternal(room) {
+    this.clearRoomTimer(room);
+    if (!room.turn) return;
+
+    if (room.turn.currentPlayerId && !room.turn.completedIds.includes(room.turn.currentPlayerId)) {
+      room.turn.completedIds.push(room.turn.currentPlayerId);
+    }
+
+    let nextIdx = room.turn.currentIndex + 1;
+    let nextPlayer = null;
+    while (nextIdx < room.turn.order.length) {
+      const pid = room.turn.order[nextIdx];
+      const candidate = room.players.find((p) => p.id === pid && p.alive);
+      if (candidate) {
+        nextPlayer = candidate;
+        break;
+      }
+      nextIdx += 1;
+    }
+
+    if (nextPlayer) {
+      room.turn.currentIndex = nextIdx;
+      room.turn.currentPlayerId = nextPlayer.id;
+      room.turn.allDone = false;
+      this.addLog(
+        room,
+        `Слово переходить до гравця ${nextPlayer.nickname} (1 хвилина на відкриття 1 картки та аргументи).`,
+        'system'
+      );
+      this.startCurrentTurnTimer(room);
+    } else {
+      room.turn.currentIndex = room.turn.order.length;
+      room.turn.currentPlayerId = null;
+      room.turn.allDone = true;
+      room.timer = {
+        running: false,
+        endsAt: null,
+        remainingMs: 0,
+        durationSec: 60
+      };
+      this.addLog(
+        room,
+        `Усі живі кандидати відкрили по 1 картці в Раунді ${room.round}! Хост може розпочинати голосування.`,
+        'vote'
+      );
+    }
+  }
+
+  endTurn({ code, playerId, forceByHost = false }) {
+    const room = this.rooms.get(code);
+    if (!room) return { error: 'Кімнату не знайдено.' };
+    if (room.phase !== 'discussion' || !room.turn || room.turn.allDone) {
+      return { error: 'Усі ходи цього раунду вже завершено.' };
+    }
+
+    const isCurrent = room.turn.currentPlayerId === playerId;
+    const isHost = room.hostId === playerId;
+    if (!isCurrent && !(forceByHost && isHost)) {
+      return { error: 'Зараз хід іншого гравця.' };
+    }
+
+    const currentPlayer = room.players.find((p) => p.id === room.turn.currentPlayerId);
+    if (currentPlayer && currentPlayer.alive && currentPlayer.cards) {
+      const hasClosed = TRAIT_KEYS.some((k) => !currentPlayer.cards[k].revealed);
+      const alreadyRevealed = Boolean(room.turn.revealedBy[currentPlayer.id]);
+
+      if (!alreadyRevealed && hasClosed) {
+        if (!forceByHost) {
+          return { error: 'Спочатку ви повинні відкрити свою 1 картку в цьому раунді!' };
+        }
+        this.autoRevealForPlayer(room, currentPlayer, 'Хост передав хід далі:');
+      }
+    }
+
+    this.advanceTurnInternal(room);
+    this.touchRoom(room);
+    return { room };
   }
 
   controlTimer({ code, playerId, action }) {
     const room = this.rooms.get(code);
     if (!room) return { error: 'Кімнату не знайдено.' };
     if (room.hostId !== playerId) return { error: 'Тільки хост керує таймером.' };
-    if (room.settings.discussionTimerSec <= 0) {
-      return { error: 'Таймер вимкнено в налаштуваннях.' };
+    if (room.phase !== 'discussion' || !room.turn || room.turn.allDone) {
+      return { error: 'Таймер ходу наразі не активний.' };
     }
 
     const now = Date.now();
     if (action === 'pause' && room.timer.running) {
-      const rem = Math.max(0, (room.timer.endsAt || now) - now);
+      const rem = Math.max(1000, (room.timer.endsAt || now) - now);
+      this.clearRoomTimer(room);
       room.timer.running = false;
       room.timer.endsAt = null;
       room.timer.remainingMs = rem;
     } else if (action === 'resume' && !room.timer.running) {
-      const base = room.timer.remainingMs > 1000 ? room.timer.remainingMs : room.timer.durationSec * 1000;
-      room.timer.running = true;
-      room.timer.remainingMs = base;
-      room.timer.endsAt = now + base;
+      const base = room.timer.remainingMs > 1000 ? room.timer.remainingMs : this.getTurnDurationMs();
+      this.startCurrentTurnTimer(room, base);
     } else if (action === 'reset') {
-      const full = room.settings.discussionTimerSec * 1000;
-      room.timer.running = true;
-      room.timer.remainingMs = full;
-      room.timer.endsAt = now + full;
+      this.startCurrentTurnTimer(room, this.getTurnDurationMs());
     }
 
     this.touchRoom(room);
@@ -625,14 +799,15 @@ export class GameManager {
     room.round = 1;
     room.voting = null;
     room.lastVoteResult = null;
+    room.survivalOutcome = null;
     room.logs = [];
 
-    this.initRoundTimer(room);
     this.addLog(
       room,
       `СИРЕНА ТРИВОГИ! Катастрофа: «${room.catastrophe.title}». Місць у бункері: ${room.settings.bunkerSlots} з ${room.players.length}. Раунд 1 розпочато!`,
       'alert'
     );
+    this.startRoundTurns(room);
     this.touchRoom(room);
     return { room };
   }
@@ -644,11 +819,14 @@ export class GameManager {
       return { error: 'Лише хост кімнати може запустити нову гру.' };
     }
 
+    this.clearRoomTimer(room);
     room.players = room.players.filter((p) => !p.id.startsWith('left_'));
     room.phase = 'lobby';
     room.round = 0;
+    room.turn = null;
     room.voting = null;
     room.lastVoteResult = null;
+    room.survivalOutcome = null;
     room.catastrophe = null;
     room.bunker = null;
     room.decks = null;
@@ -674,8 +852,8 @@ export class GameManager {
   revealCard({ code, playerId, traitKey }) {
     const room = this.rooms.get(code);
     if (!room) return { error: 'Кімнату не знайдено.' };
-    if (room.phase !== 'discussion' && room.phase !== 'voting') {
-      return { error: 'Зараз не можна відкривати картки.' };
+    if (room.phase !== 'discussion') {
+      return { error: 'Відкривати картки можна лише під час своєї черги в раунді обговорення.' };
     }
     if (!TRAIT_KEYS.includes(traitKey)) {
       return { error: 'Невідома категорія характеристики.' };
@@ -685,12 +863,30 @@ export class GameManager {
     if (!player || !player.cards) return { error: 'Гравця не знайдено.' };
     if (!player.alive) return { error: 'Вигнані гравці не можуть відкривати нові характеристики.' };
 
+    if (room.turn) {
+      if (room.turn.allDone) {
+        return { error: 'У цьому раунді всі гравці вже відкрили свої картки! Час голосування.' };
+      }
+      if (room.turn.currentPlayerId !== playerId) {
+        const curr = room.players.find((p) => p.id === room.turn.currentPlayerId);
+        return {
+          error: `Зараз черга гравця ${curr ? curr.nickname : 'іншого кандидата'}! Дочекайтеся свого ходу.`
+        };
+      }
+      if (room.turn.revealedBy[playerId]) {
+        return { error: 'Ви вже відкрили 1 картку в цьому раунді! Дозволено лише одну за раунд.' };
+      }
+    }
+
     const card = player.cards[traitKey];
     if (card.revealed) {
       return { error: 'Ця характеристика вже відкрита всім.' };
     }
 
     card.revealed = true;
+    if (room.turn) {
+      room.turn.revealedBy[playerId] = traitKey;
+    }
     this.addLog(
       room,
       `${player.nickname} відкриває «${TRAIT_LABELS[traitKey]}»: ${card.value}`,
@@ -1000,11 +1196,27 @@ export class GameManager {
     return { room, notification: summary };
   }
 
-  startVoting({ code, playerId }) {
+  startVoting({ code, playerId, force = false }) {
     const room = this.rooms.get(code);
     if (!room) return { error: 'Кімнату не знайдено.' };
     if (room.hostId !== playerId) return { error: 'Тільки хост може розпочати голосування.' };
     if (room.phase !== 'discussion') return { error: 'Голосування вже триває або гра завершена.' };
+
+    if (room.turn && !room.turn.allDone) {
+      if (!force) {
+        return { error: 'Спочатку всі живі гравці повинні по черзі відкрити свою 1 картку!' };
+      }
+      for (const pid of room.turn.order) {
+        const pl = room.players.find((p) => p.id === pid && p.alive);
+        if (pl && !room.turn.revealedBy[pl.id]) {
+          this.autoRevealForPlayer(room, pl, 'Достроковий перехід до голосування:');
+        }
+      }
+      room.turn.allDone = true;
+      room.turn.currentPlayerId = null;
+    }
+
+    this.clearRoomTimer(room);
 
     const alive = room.players.filter((p) => p.alive);
     if (alive.length <= room.settings.bunkerSlots) {
@@ -1201,23 +1413,279 @@ export class GameManager {
     if (!ended) {
       room.round += 1;
       room.phase = 'discussion';
-      this.initRoundTimer(room);
       this.addLog(
         room,
         `Розпочато Раунд ${room.round}. Живих кандидатів: ${room.players.filter((p) => p.alive).length}, місць у бункері: ${room.settings.bunkerSlots}.`,
         'system'
       );
+      this.startRoundTurns(room);
     }
+  }
+
+  evaluateBunkerSurvival(room) {
+    const survivors = room.players.filter((p) => p.alive && p.cards);
+    const cat = room.catastrophe || { title: 'Катастрофа', destruction: '90%', duration: '2 роки' };
+    const bnk = room.bunker || { area: '100 м²', title: 'Бункер', resources: [], features: [] };
+
+    const teamDump = survivors
+      .map((p) =>
+        [
+          p.cards.profession?.value,
+          p.cards.biology?.value,
+          p.cards.health?.value,
+          p.cards.hobby?.value,
+          p.cards.phobia?.value,
+          p.cards.baggage?.value,
+          p.cards.trait?.value
+        ]
+          .filter(Boolean)
+          .join(' | ')
+      )
+      .join(' || ')
+      .toLowerCase();
+
+    const bunkerDump = [...(bnk.resources || []), ...(bnk.features || []), bnk.title]
+      .join(' | ')
+      .toLowerCase();
+
+    let score = 46;
+    const factors = [];
+
+    // 1. Medicine & Health Analysis
+    const hasMedic =
+      /(хірург|фельдшер|фармацевт|ветеринар|акушер|епідеміолог|стоматолог|реабілітолог|тактичної медицини|набір хірурга|аптечка нато|антибіотик)/i.test(
+        teamDump
+      ) || /(медкабінет|аптечка екстреної)/i.test(bunkerDump);
+
+    const criticalPatients = survivors.filter((p) =>
+      /(онкологія легенів|інсулінозалежний|променева хвороба|епілепсія|гемофілія|порок мітрального|кардіостимулятор|туберкульоз|астма)/i.test(
+        p.cards.health?.value || ''
+      )
+    );
+    const healthyCount = survivors.filter((p) =>
+      /(ідеально здоровий|повністю здоровий|практично здоровий)/i.test(p.cards.health?.value || '')
+    ).length;
+
+    score += Math.min(12, healthyCount * 4);
+
+    if (hasMedic) {
+      score += 15;
+      factors.push({
+        type: 'good',
+        title: 'Медичний щит групи',
+        detail:
+          criticalPatients.length > 0
+            ? `Завдяки медичним навичкам та лікам вдалося стабілізувати ${criticalPatients.map((p) => p.nickname).join(', ')} і уникнути смертельних ускладнень.`
+            : 'Команда мала професійний медичний нагляд і медикаменти на випадок травм та інфекцій.'
+      });
+    } else if (criticalPatients.length > 0) {
+      score -= 18;
+      factors.push({
+        type: 'bad',
+        title: 'Критичний медичний дефіцит',
+        detail: `Без лікаря чи спецаптечки важкі недуги (${criticalPatients.map((p) => p.nickname).join(', ')}) призвели до кризи посеред ізоляції.`
+      });
+    } else {
+      score -= 4;
+      factors.push({
+        type: 'warn',
+        title: 'Відсутність кваліфікованого медика',
+        detail: 'Будь-яка побутова травма чи інфекція в бункері лікувалася навмання підручними засобами.'
+      });
+    }
+
+    // 2. Engineering & Bunker Maintenance
+    const hasEngineer =
+      /(інженер|електрик|слюсар|автомеханік|токар|коваль|шахтар|кібербезпек|радіотехнік|радіоаматор|ремонт дрібної|3d-друк|мультитул|зварювальний|різак)/i.test(
+        teamDump
+      );
+    const bunkerHasDefects =
+      /(протікає|заклинило|сфальшовано|тріщин|забиті|пошкоджено вологою|цвіллю|нерівномірно|потребує то)/i.test(
+        bunkerDump
+      );
+
+    if (hasEngineer) {
+      score += 16;
+      factors.push({
+        type: 'good',
+        title: 'Інженерна надійність систем',
+        detail: bunkerHasDefects
+          ? 'Технічні фахівці полагодили поломки бункера та втримали вентиляцію, воду й енергоблок у робочому стані.'
+          : 'Енергетика, фільтрація повітря та водопостачання працювали без жодного критичного збою.'
+      });
+    } else if (bunkerHasDefects) {
+      score -= 17;
+      factors.push({
+        type: 'bad',
+        title: 'Техногенна аварія в укритті',
+        detail: 'Ніхто в команді не мав інженерних навичок, щоб усунути дефекти обладнання та підтримувати фільтри й генератори.'
+      });
+    } else {
+      score -= 7;
+      factors.push({
+        type: 'warn',
+        title: 'Брак інженерів-ремонтників',
+        detail: 'Зношення генераторів і вентиляції наприкінці терміну ледь не призвело до зупинки систем.'
+      });
+    }
+
+    // 3. Food, Water & Autonomy
+    const hasAgroFood =
+      /(агроном|ботанік|пасічник|шеф-кухар|єгер|пивовар|мікробіолог|хімік|геолог|гідропоніка|травництво|сироваріння|грибів|консервування|насінням|кроликів|тушкованки|сухпайків|фільтр для води|кулінарний геній|економний завгосп)/i.test(
+        teamDump
+      ) || /(оранжерея|грибна ферма|тиляпіями|курями)/i.test(bunkerDump);
+
+    const longStay = /(2\.5|3|3\.5|4|5)\s*рок/i.test(cat.duration || '');
+
+    if (hasAgroFood) {
+      score += 14;
+      factors.push({
+        type: 'good',
+        title: 'Продовольча автономія',
+        detail: `Команда грамотно розподілила пайки й налагодила власне виробництво їжі на всі ${cat.duration} ізоляції.`
+      });
+    } else if (longStay) {
+      score -= 14;
+      factors.push({
+        type: 'bad',
+        title: 'Голодна зима в бункері',
+        detail: `На довгий термін (${cat.duration}) стартових запасів не вистачило без агрономів та додаткових джерел їжі.`
+      });
+    } else {
+      score -= 4;
+      factors.push({
+        type: 'warn',
+        title: 'Суворі норми пайка',
+        detail: 'Запасів їжі вистачило впритул — останні місяці група жила на мінімальному раціоні.'
+      });
+    }
+
+    // 4. Psychological Climate & Leadership
+    const hasMorale =
+      /(психотерапевт|священник|адвокат|учитель|стендап|офіцер дснс|лідер|душа компанії|холоднокровний|гітарі|настільних ігор|танці|йога)/i.test(
+        teamDump
+      );
+    const heavyPanic =
+      /(клаустрофобія|аутофобія|пірофобія|радіофобія|біполярний|птср|панічний)/i.test(teamDump);
+
+    if (hasMorale) {
+      score += 9;
+      factors.push({
+        type: 'good',
+        title: 'Згуртованість та дисципліна',
+        detail: 'Завдяки сильній психологічній підтримці й гумору вдалося уникнути бунтів у замкнених стінах.'
+      });
+    } else if (heavyPanic) {
+      score -= 10;
+      factors.push({
+        type: 'bad',
+        title: 'Психологічний зрив у замкненому просторі',
+        detail: 'Гострі фобії та конфлікти без психолога чи лідера розкололи групу зсередини.'
+      });
+    }
+
+    // 5. Surface Exit & Security
+    const hasSecurity =
+      /(спецпризначенець|офіцер дснс|єгер|інструктор з рукопашного|пілот|рушниця|арбалет|пневматична|дрон|рації|дозиметр|костюмів біо|вівчарка)/i.test(
+        teamDump
+      ) || /(збройова шафа|квадроцикл|костюмів хімічного)/i.test(bunkerDump);
+
+    if (hasSecurity) {
+      score += 9;
+      factors.push({
+        type: 'good',
+        title: 'Готовність до повернення на поверхню',
+        detail: 'Спорядження, розвідка та бойова підготовка захистили загін після відкриття гермодверей.'
+      });
+    } else {
+      score -= 6;
+      factors.push({
+        type: 'warn',
+        title: 'Беззахисність на поверхні',
+        detail: 'Вихід у зруйнований світ без розвідки й озброєння став надзвичайно ризикованим випробуванням.'
+      });
+    }
+
+    // 6. Demographics / Continuation
+    const fertileMen = survivors.filter((p) => {
+      const b = (p.cards.biology?.value || '').toLowerCase();
+      return b.includes('чоловік') && b.includes('фертильн') && !b.includes('безплідн');
+    }).length;
+    const fertileWomen = survivors.filter((p) => {
+      const b = (p.cards.biology?.value || '').toLowerCase();
+      return (
+        b.includes('жінка') &&
+        (b.includes('фертильн') || b.includes('вагітна')) &&
+        !b.includes('безплідн') &&
+        !b.includes('нефертильн')
+      );
+    }).length;
+    const anyPregnant = survivors.some((p) =>
+      (p.cards.biology?.value || '').toLowerCase().includes('вагітна')
+    );
+
+    if ((fertileMen >= 1 && fertileWomen >= 1) || anyPregnant) {
+      score += 10;
+      factors.push({
+        type: 'good',
+        title: 'Демографічна перспектива',
+        detail: 'Група має біологічний потенціал для народження нового покоління та продовження роду.'
+      });
+    } else {
+      const isFertilityCatastrophe = (cat.title || '').toLowerCase().includes('фертильності');
+      score -= isFertilityCatastrophe ? 22 : 6;
+      factors.push({
+        type: isFertilityCatastrophe ? 'bad' : 'warn',
+        title: 'Відсутність власного продовження роду',
+        detail: 'У цьому складі неможливо народити дітей — для виживання громади доведеться шукати інші вцілілі бункери.'
+      });
+    }
+
+    const chancePercent = Math.max(7, Math.min(97, Math.round(score)));
+    const survived = chancePercent >= 54;
+    const namesList = survivors.map((p) => p.nickname).join(', ');
+
+    let verdictTitle = '';
+    let bunkerPhaseStory = '';
+    let surfacePhaseStory = '';
+
+    if (survived && chancePercent >= 78) {
+      verdictTitle = 'БУНКЕР ВИЖИВ ТРІУМФАЛЬНО! ЦИВІЛІЗАЦІЮ ВІДРОДЖЕНО';
+      bunkerPhaseStory = `Протягом усіх ${cat.duration} ізоляції команда (${namesList}) діяла як єдиний злагоджений механізм. Системи укриття працювали стабільно, запаси було збережено й примножено, а всі кризові моменти вирішувалися професійно.`;
+      surfacePhaseStory = `Коли важкі гермодвері нарешті відчинилися після катастрофи «${cat.title}», загін вийшов на поверхню здоровим, оснащеним і заснував перше автономне поселення нового світу.`;
+    } else if (survived) {
+      verdictTitle = 'БУНКЕР ВИСТОЯВ! КОМАНДА ВИЖИЛА ЦІНОЮ НАДЗУСИЛЬ';
+      bunkerPhaseStory = `Ізоляція тривалістю ${cat.duration} стала суворим випробуванням для групи (${namesList}): доводилося жорстко економити ресурси, латати обладнання на ходу й тамувати суперечки у вузьких коридорах.`;
+      surfacePhaseStory = `Попри втрати здоров'я та виснаження, команда дожила до спаду загрози «${cat.title}», відчинила шлюз і змогла закріпитися на поверхні.`;
+    } else {
+      verdictTitle = 'БУНКЕР НЕ ВИЖИВ... ЕКСПЕДИЦІЯ ЗАЗНАЛА КРАХУ';
+      bunkerPhaseStory = `Помилки під час відбору кандидатів дали про себе знати вже на середині терміну (${cat.duration}). Групі (${namesList}) критично забракло ключових спеціалістів для подолання поломок, хвороб і нестачі ресурсів у замкненому просторі.`;
+      surfacePhaseStory = `Коли термін ізоляції після катастрофи «${cat.title}» добіг кінця, гермодвері бункера так і залишилися зачиненими зсередини — цей склад виявився нежиттєздатним.`;
+    }
+
+    return {
+      survived,
+      chancePercent,
+      verdictTitle,
+      bunkerPhaseStory,
+      surfacePhaseStory,
+      factors
+    };
   }
 
   checkWinCondition(room) {
     if (room.phase === 'lobby' || room.phase === 'ended') return false;
     const alivePlayers = room.players.filter((p) => p.alive);
     if (alivePlayers.length <= room.settings.bunkerSlots) {
+      this.clearRoomTimer(room);
       room.phase = 'ended';
       room.voting = null;
       room.timer.running = false;
       room.timer.endsAt = null;
+      if (room.turn) {
+        room.turn.allDone = true;
+        room.turn.currentPlayerId = null;
+      }
 
       // Reveal ALL cards of survivors (and also expose exiled players' full dossier for finale summary!)
       for (const p of room.players) {
@@ -1233,10 +1701,12 @@ export class GameManager {
         }
       }
 
+      room.survivalOutcome = this.evaluateBunkerSurvival(room);
+
       const survivorNames = alivePlayers.map((p) => p.nickname).join(', ');
       this.addLog(
         room,
-        `ГЕРМОДВЕРІ ЗАЧИНЕНО! Відбір завершено. До бункера увійшли: ${survivorNames}. Усі картки відкрито!`,
+        `ГЕРМОДВЕРІ ЗАЧИНЕНО! До бункера увійшли: ${survivorNames}. Підсумок симуляції: ${room.survivalOutcome.verdictTitle} (${room.survivalOutcome.chancePercent}%).`,
         'alert'
       );
       return true;
@@ -1323,6 +1793,22 @@ export class GameManager {
       };
     }
 
+    let turnView = null;
+    if (room.turn) {
+      const currPlayer = room.players.find((p) => p.id === room.turn.currentPlayerId);
+      turnView = {
+        order: room.turn.order,
+        currentIndex: room.turn.currentIndex,
+        currentPlayerId: room.turn.currentPlayerId,
+        currentNickname: currPlayer ? currPlayer.nickname : null,
+        isMyTurn: room.turn.currentPlayerId === viewerId,
+        myRevealedTraitThisRound: room.turn.revealedBy[viewerId] || null,
+        revealedPlayerIds: Object.keys(room.turn.revealedBy),
+        completedIds: room.turn.completedIds,
+        allDone: room.turn.allDone
+      };
+    }
+
     return {
       code: room.code,
       hostId: room.hostId,
@@ -1335,11 +1821,13 @@ export class GameManager {
         ...room.timer,
         serverNow: Date.now()
       },
+      turn: turnView,
       catastrophe: room.catastrophe,
       bunker: room.bunker,
       players: serializedPlayers,
       voting: votingView,
       lastVoteResult: room.lastVoteResult,
+      survivalOutcome: room.survivalOutcome,
       logs: room.logs
     };
   }

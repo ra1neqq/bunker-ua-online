@@ -187,35 +187,11 @@ export default function WaitingLobby({
           )}
         </div>
 
-        {/* Discussion Timer */}
-        <div className="space-y-2 pt-1">
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
-            <Clock className="w-4 h-4 text-amber-400" />
-            Таймер обговорення на раунд
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {[
-              { value: 0, label: 'Вимкнено' },
-              { value: 60, label: '1 хв' },
-              { value: 120, label: '2 хв' }
-            ].map((opt) => {
-              const active = room.settings.discussionTimerSec === opt.value;
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  disabled={!room.isHost}
-                  onClick={() => onUpdateSettings({ discussionTimerSec: opt.value })}
-                  className={`py-2.5 px-3 rounded-xl font-mono-tech text-xs font-semibold border transition ${
-                    active
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-300'
-                      : 'bg-zinc-950/80 border-zinc-800 text-zinc-400 hover:border-zinc-700'
-                  } ${room.isHost ? 'cursor-pointer' : 'cursor-default'}`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+        {/* Turn Reglament Info */}
+        <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3 flex items-start gap-2.5">
+          <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="text-xs text-zinc-300 leading-relaxed">
+            <strong className="text-zinc-100 font-mono-tech">Регламент раунду:</strong> кожен гравець ходить <strong>по черзі</strong>, зобов&apos;язаний відкрити рівно <strong>1 картку</strong> за раунд і має <strong>1 хвилину</strong> на аргументи. У фіналі ШІ бункера розрахує, чи виживе обрана команда!
           </div>
         </div>
       </div>
