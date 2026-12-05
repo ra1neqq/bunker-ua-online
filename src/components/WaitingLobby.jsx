@@ -12,12 +12,18 @@ import {
   Minus,
   Plus,
   Link2,
-  Bot
+  Bot,
+  Flame,
+  Sparkles,
+  Wrench,
+  Sliders
 } from 'lucide-react';
+import { GAME_MODES_META } from '../constants.js';
 
 export default function WaitingLobby({
   room,
   onUpdateSettings,
+  onOpenCustomCards,
   onStartGame,
   onLeaveRoom,
   onKickPlayer,
@@ -30,6 +36,12 @@ export default function WaitingLobby({
   const playerCount = room.players.length;
   const canStart = playerCount >= 4;
   const maxSlots = Math.max(1, Math.max(4, playerCount) - 1);
+  const gameMode = room.settings?.gameMode || 'classic';
+  const activeModeMeta =
+    GAME_MODES_META.find((m) => m.id === gameMode) || GAME_MODES_META[0];
+  const customCount = room.customCardsCount || 0;
+  const customSavedTotal = room.customCardsTotalSaved || 0;
+  const customMode = room.settings?.customCardsMode || 'priority';
 
   const copyInviteLink = async () => {
     const url = `${window.location.origin}/?room=${room.code}`;
@@ -187,11 +199,126 @@ export default function WaitingLobby({
           )}
         </div>
 
+        {/* Game Mode Selector */}
+        <div className="space-y-2 pt-2 border-t border-zinc-800/70">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+              <Sliders className="w-4 h-4 text-amber-400" />
+              Режим гри
+            </div>
+            <span className="text-[11px] font-mono-tech text-amber-300">
+              {activeModeMeta.badge}
+            </span>
+          </div>
+
+          {room.isHost ? (
+            <div className="grid grid-cols-3 gap-2">
+              {GAME_MODES_META.map((m) => {
+                const selected = gameMode === m.id;
+                const activeClasses =
+                  m.id === 'hardcore'
+                    ? 'bg-red-500/20 border-red-400 text-red-200 shadow-sm shadow-red-500/15'
+                    : m.id === 'madness'
+                    ? 'bg-fuchsia-500/20 border-fuchsia-400 text-fuchsia-200 shadow-sm shadow-fuchsia-500/15'
+                    : 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-sm shadow-amber-500/15';
+
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => onUpdateSettings({ gameMode: m.id })}
+                    className={`py-2.5 px-2 rounded-xl border text-center transition cursor-pointer flex flex-col items-center gap-0.5 ${
+                      selected
+                        ? activeClasses
+                        : 'bg-zinc-950/80 border-zinc-800 text-zinc-300 hover:border-zinc-600'
+                    }`}
+                  >
+                    <span className="font-mono-tech font-extrabold text-xs uppercase flex items-center gap-1">
+                      {m.id === 'hardcore' && <Flame className="w-3.5 h-3.5 text-red-400" />}
+                      {m.id === 'madness' && <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" />}
+                      {m.title}
+                    </span>
+                    <span className="text-[10px] text-zinc-400 leading-tight">{m.badge}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 font-mono-tech text-xs font-bold text-amber-300">
+              {gameMode === 'hardcore' && <Flame className="w-3.5 h-3.5 text-red-400" />}
+              {gameMode === 'madness' && <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" />}
+              {activeModeMeta.title} ({activeModeMeta.badge})
+            </div>
+          )}
+
+          <p className="text-xs text-zinc-400 leading-relaxed">{activeModeMeta.desc}</p>
+        </div>
+
+        {/* Custom Cards Constructor */}
+        <div className="pt-2 border-t border-zinc-800/70">
+          {room.isHost ? (
+            <button
+              type="button"
+              onClick={onOpenCustomCards}
+              className={`w-full py-3 px-3.5 rounded-xl border text-left transition flex items-center justify-between gap-3 cursor-pointer ${
+                customCount > 0
+                  ? 'bg-lime-500/15 hover:bg-lime-500/20 border-lime-400/50 text-lime-200'
+                  : 'bg-zinc-950/90 hover:bg-zinc-900 border-zinc-700/90 text-zinc-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                    customCount > 0
+                      ? 'bg-lime-500/20 border-lime-400/50 text-lime-300'
+                      : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                  }`}
+                >
+                  <Wrench className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold truncate">
+                    {customCount > 0
+                      ? `Активно власних карток: +${customCount}`
+                      : customMode === 'off' && customSavedTotal > 0
+                      ? `Власні картки вимкнено (збережено ${customSavedTotal})`
+                      : 'Конструктор власних карток'}
+                  </div>
+                  <div className="text-[11px] text-zinc-400 truncate">
+                    {customCount > 0
+                      ? customMode === 'priority'
+                        ? 'Гарантована роздача гравцям у цій партії'
+                        : 'Змішано із загальною базою (2990+ карток)'
+                      : 'Додайте власні професії, багаж, локальні жарти чи катастрофи'}
+                  </div>
+                </div>
+              </div>
+
+              <span className="shrink-0 px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 font-mono-tech text-[11px] font-bold text-amber-300">
+                Відкрити
+              </span>
+            </button>
+          ) : (
+            customCount > 0 && (
+              <div className="rounded-xl bg-lime-950/35 border border-lime-500/40 p-3 flex items-center gap-2.5">
+                <Sparkles className="w-4 h-4 text-lime-400 shrink-0" />
+                <div className="text-xs text-lime-200 leading-snug">
+                  <strong>Авторський набір хоста:</strong> у цю гру додано{' '}
+                  <strong className="font-mono-tech text-lime-300">+{customCount}</strong> власних
+                  карток (тексти приховані від гравців до моменту відкриття!).
+                </div>
+              </div>
+            )
+          )}
+        </div>
+
         {/* Turn Reglament Info */}
         <div className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3 flex items-start gap-2.5">
           <Clock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
           <div className="text-xs text-zinc-300 leading-relaxed">
-            <strong className="text-zinc-100 font-mono-tech">Регламент раунду:</strong> кожен гравець ходить <strong>по черзі</strong>, зобов&apos;язаний відкрити рівно <strong>1 картку</strong> за раунд і має <strong>1 хвилину</strong> на аргументи. У фіналі ШІ бункера розрахує, чи виживе обрана команда!
+            <strong className="text-zinc-100 font-mono-tech">Регламент раунду:</strong> кожен гравець ходить <strong>по черзі</strong>, зобов&apos;язаний відкрити рівно <strong>1 картку</strong> за раунд і має{' '}
+            <strong>{gameMode === 'hardcore' ? '45 секунд' : '1 хвилину'}</strong> на аргументи
+            {gameMode === 'madness' ? ' (та по 3 спецкарти дії!)' : ''}. У фіналі ШІ бункера розрахує, чи виживе обрана команда!
           </div>
         </div>
       </div>

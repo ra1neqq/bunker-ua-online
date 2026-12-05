@@ -71,6 +71,9 @@ function pluralizeYears(n) {
 }
 
 function buildProfessionWithExp(profTitle, age = 28) {
+  if (String(profTitle).toLowerCase().includes('стаж')) {
+    return profTitle;
+  }
   const maxExp = Math.max(0, (age || 28) - 18);
   if (maxExp <= 0) {
     return `${profTitle} (стаж: менше 1 року, стажер)`;
@@ -85,6 +88,89 @@ function drawFromDeck(deck, fallbackArray) {
   }
   const reshuffled = shuffle(fallbackArray);
   return reshuffled[0];
+}
+
+export const GAME_MODES = ['classic', 'hardcore', 'madness'];
+
+export const CUSTOM_CARD_KEYS = [
+  'professions',
+  'biology',
+  'health',
+  'physique',
+  'hobbies',
+  'skills',
+  'phobias',
+  'baggage',
+  'traits',
+  'catastrophes',
+  'bunkerFeatures'
+];
+
+function createEmptyCustomPack() {
+  return {
+    professions: [],
+    biology: [],
+    health: [],
+    physique: [],
+    hobbies: [],
+    skills: [],
+    phobias: [],
+    baggage: [],
+    traits: [],
+    catastrophes: [],
+    bunkerFeatures: []
+  };
+}
+
+function countCustomPack(pack) {
+  if (!pack) return 0;
+  let sum = 0;
+  for (const k of CUSTOM_CARD_KEYS) {
+    if (Array.isArray(pack[k])) sum += pack[k].length;
+  }
+  return sum;
+}
+
+function prioritizePool(allItems, predicate, ratio = 1.0) {
+  const matching = shuffle(allItems.filter(predicate));
+  const rest = shuffle(allItems.filter((x) => !predicate(x)));
+  if (matching.length === 0) return [...rest];
+  if (ratio >= 1) {
+    return [...rest, ...matching];
+  }
+  const topSize = Math.min(allItems.length, 24);
+  const wantMatch = Math.min(matching.length, Math.round(topSize * ratio));
+  const wantRest = Math.min(rest.length, topSize - wantMatch);
+  const topWindow = shuffle([
+    ...matching.slice(0, wantMatch),
+    ...rest.slice(0, wantRest)
+  ]);
+  const leftover = shuffle([
+    ...matching.slice(wantMatch),
+    ...rest.slice(wantRest)
+  ]);
+  return [...leftover, ...topWindow];
+}
+
+function injectCustomIntoDeck(baseDeck, customItems, mode, topWindowSize) {
+  if (!customItems || customItems.length === 0 || mode === 'off') {
+    return baseDeck;
+  }
+  const cleanCustom = shuffle(customItems);
+  if (mode === 'mix') {
+    return shuffle([...baseDeck, ...cleanCustom]);
+  }
+  // 'priority': guarantee custom cards appear in the top `topWindowSize` drawn cards, randomly distributed among players
+  const windowSize = Math.max(1, topWindowSize);
+  const takeCustom = cleanCustom.slice(0, windowSize);
+  const overflowCustom = cleanCustom.slice(windowSize);
+  const neededFromBase = Math.max(0, windowSize - takeCustom.length);
+  const topFromBase = neededFromBase > 0 ? baseDeck.slice(baseDeck.length - neededFromBase) : [];
+  const remainingBase = neededFromBase > 0 ? baseDeck.slice(0, baseDeck.length - neededFromBase) : baseDeck;
+
+  const firstDealPool = shuffle([...topFromBase, ...takeCustom]);
+  const reservePool = shuffle([...remainingBase, ...overflowCustom]);
+  return [...reservePool, ...firstDealPool];
 }
 
 export class GameManager {
@@ -208,8 +294,11 @@ export class GameManager {
       settings: {
         bunkerSlots: 2,
         bunkerSlotsAuto: true,
-        discussionTimerSec: 60 // 0 | 60 | 120
+        discussionTimerSec: 60,
+        gameMode: 'classic', // classic | hardcore | madness
+        customCardsMode: 'priority' // priority | mix | off
       },
+      customCards: createEmptyCustomPack(),
       timer: {
         running: false,
         endsAt: null,
@@ -452,6 +541,78 @@ export class GameManager {
       };
     }
 
+    if (GAME_MODES.includes(settings.gameMode)) {
+      room.settings.gameMode = settings.gameMode;
+    }
+
+    if (['priority', 'mix', 'off'].includes(settings.customCardsMode)) {
+      room.settings.customCardsMode = settings.customCardsMode;
+    }
+
+    this.touchRoom(room);
+    return { room };
+  }
+
+  updateCustomCards({ code, playerId, customCards, customCardsMode }) {
+    const room = this.rooms.get(code);
+    if (!room) return { error: 'Кімнату не знайдено.' };
+    if (room.hostId !== playerId) return { error: 'Лише хост може змінювати набір власних карток.' };
+    if (room.phase !== 'lobby') return { error: 'Редагувати власні картки можна лише в лобі.' };
+
+    if (['priority', 'mix', 'off'].includes(customCardsMode)) {
+      room.settings.customCardsMode = customCardsMode;
+    }
+
+    if (customCards && typeof customCards === 'object') {
+      const sanitized = createEmptyCustomPack();
+      for (const key of CUSTOM_CARD_KEYS) {
+        const rawArr = Array.isArray(customCards[key]) ? customCards[key] : [];
+        const seen = new Set();
+        for (const item of rawArr.slice(0, 100)) {
+          if (key === 'catastrophes' && item && typeof item === 'object') {
+            const title = String(item.title || '').trim().slice(0, 100);
+            if (title.length < 2 || seen.has(title.toLowerCase())) continue;
+            seen.add(title.toLowerCase());
+            sanitized.catastrophes.push({
+              id: `cust_cat_${sanitized.catastrophes.length + 1}`,
+              title,
+              description:
+                String(item.description || '').trim().slice(0, 350) ||
+                'Авторський сценарій глобальної катастрофи, створений хостом кімнати.',
+              destruction: String(item.destruction || '92%').trim().slice(0, 12),
+              duration: String(item.duration || '2 роки').trim().slice(0, 25)
+            });
+          } else {
+            const text = String(typeof item === 'object' ? item?.text || item?.title || '' : item || '')
+              .trim()
+              .replace(/\s+/g, ' ')
+              .slice(0, 180);
+            if (text.length < 2 || seen.has(text.toLowerCase())) continue;
+            seen.add(text.toLowerCase());
+
+            if (key === 'catastrophes') {
+              const parts = text.split('|').map((s) => s.trim());
+              sanitized.catastrophes.push({
+                id: `cust_cat_${sanitized.catastrophes.length + 1}`,
+                title: parts[0],
+                description:
+                  parts[1] || 'Авторський сценарій глобальної катастрофи від хоста кімнати.',
+                destruction: parts[2] || '92%',
+                duration: parts[3] || '2 роки'
+              });
+            } else if (key === 'biology') {
+              const ageMatch = text.match(/(\d{2})\s*(?:рок|рік|р\.)/i);
+              const age = ageMatch ? Math.min(90, Math.max(18, Number(ageMatch[1]))) : 28;
+              sanitized.biology.push({ text, age });
+            } else {
+              sanitized[key].push(text);
+            }
+          }
+        }
+      }
+      room.customCards = sanitized;
+    }
+
     this.touchRoom(room);
     return { room };
   }
@@ -509,8 +670,14 @@ export class GameManager {
     return { room };
   }
 
-  getTurnDurationMs() {
-    return Number(process.env.TURN_DURATION_MS) || 60000;
+  getTurnDurationMs(room) {
+    if (process.env.TURN_DURATION_MS) {
+      return Number(process.env.TURN_DURATION_MS);
+    }
+    if (room?.settings?.gameMode === 'hardcore') {
+      return 45000;
+    }
+    return 60000;
   }
 
   startRoundTurns(room) {
@@ -553,7 +720,7 @@ export class GameManager {
       return;
     }
 
-    const fullMs = this.getTurnDurationMs();
+    const fullMs = this.getTurnDurationMs(room);
     const ms = typeof customMs === 'number' && customMs > 0 ? customMs : fullMs;
 
     room.timer = {
@@ -707,10 +874,10 @@ export class GameManager {
       room.timer.endsAt = null;
       room.timer.remainingMs = rem;
     } else if (action === 'resume' && !room.timer.running) {
-      const base = room.timer.remainingMs > 1000 ? room.timer.remainingMs : this.getTurnDurationMs();
+      const base = room.timer.remainingMs > 1000 ? room.timer.remainingMs : this.getTurnDurationMs(room);
       this.startCurrentTurnTimer(room, base);
     } else if (action === 'reset') {
-      this.startCurrentTurnTimer(room, this.getTurnDurationMs());
+      this.startCurrentTurnTimer(room, this.getTurnDurationMs(room));
     }
 
     this.touchRoom(room);
@@ -739,21 +906,83 @@ export class GameManager {
       );
     }
 
-    // Build shuffled decks with zero repeats across the match
+    const mode = room.settings.gameMode || 'classic';
+    const pCount = room.players.length;
+    const cMode = room.settings.customCardsMode || 'priority';
+    const cPack = room.customCards || createEmptyCustomPack();
+
+    let baseCatastrophes = shuffle(CARDS_DB.catastrophes);
+    let baseResources = shuffle(CARDS_DB.bunkerResources);
+    let baseFeatures = shuffle(CARDS_DB.bunkerFeatures);
+    let baseProfessions = shuffle(CARDS_DB.professions);
+    let baseHealth = shuffle(CARDS_DB.health);
+    let baseHobbies = shuffle(CARDS_DB.hobbies);
+    let baseSkills = shuffle(CARDS_DB.skills);
+    let basePhobias = shuffle(CARDS_DB.phobias);
+    let baseBaggage = shuffle(CARDS_DB.baggage);
+    let baseTraits = shuffle(CARDS_DB.traits);
+
+    if (mode === 'hardcore') {
+      baseCatastrophes = prioritizePool(
+        CARDS_DB.catastrophes,
+        (c) => parseInt(c.destruction, 10) >= 90,
+        1.0
+      );
+      baseResources = prioritizePool(
+        CARDS_DB.bunkerResources,
+        (r) => /(економ|1600|1700|забит|без етикет|потребує|впритул|пошкоджен)/i.test(r),
+        0.85
+      );
+      baseFeatures = prioritizePool(
+        CARDS_DB.bunkerFeatures,
+        (f) => /(протікає|заклинило|тріщин|сфальшовано|щурів|цвіл|нерівномірно|сирену|без ключа|струмом|гуде|постукування)/i.test(f),
+        0.7
+      );
+      baseHealth = prioritizePool(
+        CARDS_DB.health,
+        (h) => !/(ідеально здоровий|повністю здоровий)/i.test(h),
+        0.92
+      );
+      basePhobias = prioritizePool(
+        CARDS_DB.phobias,
+        (ph) => !/немає/i.test(ph),
+        0.95
+      );
+    } else if (mode === 'madness') {
+      baseProfessions = prioritizePool(
+        CARDS_DB.professions,
+        (pr) => /(таролог|астролог|уфолог|стендап|дегустатор|аніматор|тамада|похоронного|блогер|рієлтор|колектор|prompt|smm|вахтер|маршрутки|манікюру|ілюзіоніст|контрабандист|фальшивомонетник|черевомовець|покер|осбб|гомеопат)/i.test(pr),
+        0.7
+      );
+      baseBaggage = prioritizePool(
+        CARDS_DB.baggage,
+        (bg) => /(качечка|ведмедик|1 000 000|презерватив|діда мороза|мівіна|візок|тхір|ворон|коньяк|сигарет|дистилятор|патефон|мейн-кун|покер|папуг|голуб)/i.test(bg),
+        0.7
+      );
+      baseSkills = prioritizePool(
+        CARDS_DB.skills,
+        (sk) => /(спалити|свистить|блеф|імітує|фокус|кримінального|копіювати)/i.test(sk),
+        0.55
+      );
+    }
+
+    const featureCount = mode === 'madness' ? 4 : 3;
+    const specialPerPlayer = mode === 'madness' ? 3 : 2;
+
     const decks = {
-      catastrophes: shuffle(CARDS_DB.catastrophes),
+      catastrophes: injectCustomIntoDeck(baseCatastrophes, cPack.catastrophes, cMode, 1),
       bunkerLocations: shuffle(CARDS_DB.bunkerLocations),
-      bunkerResources: shuffle(CARDS_DB.bunkerResources),
-      bunkerFeatures: shuffle(CARDS_DB.bunkerFeatures),
-      professions: shuffle(CARDS_DB.professions),
-      biology: shuffle(CARDS_DB.biology),
-      health: shuffle(CARDS_DB.health),
-      physique: shuffle(CARDS_DB.physique),
-      hobbies: shuffle(CARDS_DB.hobbies),
-      skills: shuffle(CARDS_DB.skills),
-      phobias: shuffle(CARDS_DB.phobias),
-      baggage: shuffle(CARDS_DB.baggage),
-      traits: shuffle(CARDS_DB.traits),
+      bunkerResources: baseResources,
+      bunkerFeatures: injectCustomIntoDeck(baseFeatures, cPack.bunkerFeatures, cMode, featureCount),
+      professions: injectCustomIntoDeck(baseProfessions, cPack.professions, cMode, pCount),
+      biology: injectCustomIntoDeck(shuffle(CARDS_DB.biology), cPack.biology, cMode, pCount),
+      health: injectCustomIntoDeck(baseHealth, cPack.health, cMode, pCount),
+      physique: injectCustomIntoDeck(shuffle(CARDS_DB.physique), cPack.physique, cMode, pCount),
+      hobbies: injectCustomIntoDeck(baseHobbies, cPack.hobbies, cMode, pCount),
+      skills: injectCustomIntoDeck(baseSkills, cPack.skills, cMode, pCount),
+      phobias: injectCustomIntoDeck(basePhobias, cPack.phobias, cMode, pCount),
+      baggage: injectCustomIntoDeck(baseBaggage, cPack.baggage, cMode, pCount),
+      traits: injectCustomIntoDeck(baseTraits, cPack.traits, cMode, pCount),
       specialCards: shuffle(CARDS_DB.specialCards)
     };
     room.decks = decks;
@@ -761,11 +990,10 @@ export class GameManager {
     const catastrophe = drawFromDeck(decks.catastrophes, CARDS_DB.catastrophes);
     const location = drawFromDeck(decks.bunkerLocations, CARDS_DB.bunkerLocations);
     const primaryResource = drawFromDeck(decks.bunkerResources, CARDS_DB.bunkerResources);
-    const features = [
-      drawFromDeck(decks.bunkerFeatures, CARDS_DB.bunkerFeatures),
-      drawFromDeck(decks.bunkerFeatures, CARDS_DB.bunkerFeatures),
-      drawFromDeck(decks.bunkerFeatures, CARDS_DB.bunkerFeatures)
-    ];
+    const features = [];
+    for (let f = 0; f < featureCount; f += 1) {
+      features.push(drawFromDeck(decks.bunkerFeatures, CARDS_DB.bunkerFeatures));
+    }
 
     room.catastrophe = { ...catastrophe };
     room.bunker = {
@@ -778,8 +1006,10 @@ export class GameManager {
     for (const player of room.players) {
       const bioObj = drawFromDeck(decks.biology, CARDS_DB.biology);
       const rawProf = drawFromDeck(decks.professions, CARDS_DB.professions);
-      const sc1 = drawFromDeck(decks.specialCards, CARDS_DB.specialCards);
-      const sc2 = drawFromDeck(decks.specialCards, CARDS_DB.specialCards);
+      const dealtSpecials = [];
+      for (let s = 0; s < specialPerPlayer; s += 1) {
+        dealtSpecials.push(drawFromDeck(decks.specialCards, CARDS_DB.specialCards));
+      }
 
       player.alive = true;
       player.exiledRound = null;
@@ -798,7 +1028,7 @@ export class GameManager {
         baggage: { value: drawFromDeck(decks.baggage, CARDS_DB.baggage), revealed: false },
         trait: { value: drawFromDeck(decks.traits, CARDS_DB.traits), revealed: false }
       };
-      player.specialCards = [sc1, sc2].map((sc) => ({
+      player.specialCards = dealtSpecials.map((sc) => ({
         ...sc,
         revealed: false,
         used: false,
@@ -1652,6 +1882,10 @@ export class GameManager {
       phase: room.phase,
       round: room.round,
       settings: room.settings,
+      customCardsCount:
+        room.settings.customCardsMode === 'off' ? 0 : countCustomPack(room.customCards),
+      customCardsTotalSaved: countCustomPack(room.customCards),
+      customCards: room.hostId === viewerId ? room.customCards : null,
       timer: {
         ...room.timer,
         serverNow: Date.now()

@@ -291,6 +291,15 @@ io.on('connection', (socket) => {
     return ack?.({ ok: true });
   });
 
+  socket.on('room:customCards', ({ code, playerId, customCards, customCardsMode }, ack) => {
+    const pid = String(playerId || authPlayerId || '').trim();
+    const res = game.updateCustomCards({ code, playerId: pid, customCards, customCardsMode });
+    if (res.error) return ack?.({ error: res.error });
+
+    broadcastRoomState(res.room);
+    return ack?.({ ok: true });
+  });
+
   socket.on('room:kick', ({ code, playerId, targetPlayerId }, ack) => {
     const pid = String(playerId || authPlayerId || '').trim();
     const res = game.kickPlayer({ code, hostId: pid, targetPlayerId });

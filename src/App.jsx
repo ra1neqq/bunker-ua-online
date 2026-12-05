@@ -8,9 +8,17 @@ import {
   getSavedRoomCode,
   saveRoomCode
 } from './socket.js';
-import { playTerminalSound } from './constants.js';
+import {
+  playTerminalSound,
+  loadSavedCustomPack,
+  saveCustomPackToStorage,
+  loadSavedCustomMode,
+  saveCustomModeToStorage,
+  countCustomCardsInPack
+} from './constants.js';
 import HomeScreen from './components/HomeScreen.jsx';
 import WaitingLobby from './components/WaitingLobby.jsx';
+import CustomCardsModal from './components/CustomCardsModal.jsx';
 import HeaderBar from './components/HeaderBar.jsx';
 import WorldInfoModal from './components/WorldInfoModal.jsx';
 import MyCardTab from './components/MyCardTab.jsx';
@@ -37,6 +45,7 @@ export default function App() {
   const [inviteCode, setInviteCode] = useState(getUrlInviteCode);
   const [worldExpanded, setWorldExpanded] = useState(true);
   const [worldModalOpen, setWorldModalOpen] = useState(false);
+  const [customModalOpen, setCustomModalOpen] = useState(false);
   const [pendingSpecialCard, setPendingSpecialCard] = useState(null);
   const [banner, setBanner] = useState(null);
 
@@ -172,7 +181,21 @@ export default function App() {
     setError('');
     socket.emit('room:create', { playerId, nickname: clean }, (res) => {
       setLoading(false);
-      if (res?.error) setError(res.error);
+      if (res?.error) {
+        setError(res.error);
+        return;
+      }
+      if (res?.ok && res?.code) {
+        const savedPack = loadSavedCustomPack();
+        if (countCustomCardsInPack(savedPack) > 0) {
+          socket.emit('room:customCards', {
+            code: res.code,
+            playerId,
+            customCards: savedPack,
+            customCardsMode: loadSavedCustomMode()
+          });
+        }
+      }
     });
   };
 
@@ -205,6 +228,25 @@ export default function App() {
     socket.emit('room:settings', { code: room.code, playerId, settings }, (res) => {
       if (res?.error) setError(res.error);
     });
+  };
+
+  const handleSaveCustomCards = (pack, mode) => {
+    saveCustomPackToStorage(pack);
+    saveCustomModeToStorage(mode);
+    setCustomModalOpen(false);
+    if (!room) return;
+    socket.emit(
+      'room:customCards',
+      {
+        code: room.code,
+        playerId,
+        customCards: pack,
+        customCardsMode: mode
+      },
+      (res) => {
+        if (res?.error) setError(res.error);
+      }
+    );
   };
 
   const handleKickPlayer = (targetPlayerId) => {
@@ -366,15 +408,27 @@ export default function App() {
 
       {/* 2. Lobby Phase */}
       {room && room.phase === 'lobby' && (
-        <WaitingLobby
-          room={room}
-          loading={loading}
-          onUpdateSettings={handleUpdateSettings}
-          onStartGame={handleStartGame}
-          onLeaveRoom={handleLeaveRoom}
-          onKickPlayer={handleKickPlayer}
-          onAddBots={handleAddBots}
-        />
+        <>
+          <WaitingLobby
+            room={room}
+            loading={loading}
+            onUpdateSettings={handleUpdateSettings}
+            onOpenCustomCards={() => setCustomModalOpen(true)}
+            onStartGame={handleStartGame}
+            onLeaveRoom={handleLeaveRoom}
+            onKickPlayer={handleKickPlayer}
+            onAddBots={handleAddBots}
+          />
+          {room.isHost && (
+            <CustomCardsModal
+              open={customModalOpen}
+              initialPack={room.customCards || loadSavedCustomPack()}
+              initialMode={room.settings?.customCardsMode || loadSavedCustomMode()}
+              onClose={() => setCustomModalOpen(false)}
+              onSave={handleSaveCustomCards}
+            />
+          )}
+        </>
       )}
 
       {/* 3. Finale Phase */}
@@ -438,6 +492,7 @@ export default function App() {
                   me={me}
                   phase={room.phase}
                   turn={room.turn}
+                  turnDurationSec={room.timer?.durationSec || 60}
                   onRevealTrait={handleRevealTrait}
                   onEndTurn={handleEndTurn}
                   onShowSpecial={handleShowSpecial}

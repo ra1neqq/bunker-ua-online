@@ -72,10 +72,25 @@ export default function HeaderBar({
       <div className="max-w-7xl mx-auto space-y-2">
         {/* Row 1: Room info + Quick mobile jump anchors + World dossier + Leave */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 font-mono-tech text-xs font-bold text-amber-300">
               #{room.code}
             </span>
+            {room.settings?.gameMode === 'hardcore' && (
+              <span className="px-1.5 py-0.5 rounded bg-red-500/20 border border-red-500/40 font-mono-tech text-[10px] font-extrabold text-red-300 uppercase">
+                ХАРДКОР
+              </span>
+            )}
+            {room.settings?.gameMode === 'madness' && (
+              <span className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 border border-fuchsia-500/40 font-mono-tech text-[10px] font-extrabold text-fuchsia-300 uppercase">
+                БЕЗУМСТВО
+              </span>
+            )}
+            {room.customCardsCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-lime-500/15 border border-lime-500/35 font-mono-tech text-[10px] font-bold text-lime-300">
+                +{room.customCardsCount} своїх
+              </span>
+            )}
             <span className="font-mono-tech text-xs text-zinc-300">
               Р<strong className="text-zinc-100">{room.round}</strong>
             </span>

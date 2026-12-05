@@ -39,6 +39,7 @@ export default function MyCardTab({
   me,
   phase,
   turn,
+  turnDurationSec = 60,
   onRevealTrait,
   onEndTurn,
   onShowSpecial,
@@ -124,7 +125,9 @@ export default function MyCardTab({
             <div className="flex items-center gap-2 text-xs text-amber-100">
               <Mic className="w-4 h-4 text-amber-400 animate-bounce shrink-0" />
               <span>
-                <strong className="font-mono-tech uppercase text-amber-300">ЗАРАЗ ВАШ ХІД (1 хв):</strong>{' '}
+                <strong className="font-mono-tech uppercase text-amber-300">
+                  ЗАРАЗ ВАШ ХІД ({turnDurationSec === 45 ? '45 сек' : '1 хв'}):
+                </strong>{' '}
                 відкрийте <strong>рівно ОДНУ</strong> характеристику зі списку нижче!
               </span>
             </div>
@@ -197,11 +200,11 @@ export default function MyCardTab({
         })}
       </div>
 
-      {/* 2 Special Action Cards */}
+      {/* Special Action Cards */}
       <div className="space-y-2 pt-1">
         <div className="flex items-center gap-1.5 text-xs font-mono-tech uppercase tracking-wider text-amber-400 px-1">
           <Sparkles className="w-3.5 h-3.5" />
-          Мої спецкарти дії ({me.specialCards.filter((c) => !c.used).length}/2 доступно)
+          Мої спецкарти дії ({me.specialCards.filter((c) => !c.used).length}/{me.specialCards.length} доступно)
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-2.5">
